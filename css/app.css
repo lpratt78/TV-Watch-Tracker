@@ -414,3 +414,49 @@ section[data-home-row] .section-h{margin-top:18px}
 .stack .spread .track{display:flex;gap:10px;width:max-content}
 .stack .spread .cover{width:118px;flex:none;position:relative;box-shadow:2px 2px 8px rgba(0,0,0,.35)}
 
+
+/* Tablet and PC: use the screen width instead of a phone-sized column */
+@media (min-width:700px){
+  .app{max-width:none;border-left:0;border-right:0}
+  .p-top{padding:18px 28px 12px;min-height:64px}
+  .p-top h2{font-size:26px}
+  .p-body{padding:20px 28px 32px}
+  .backdrop{margin:-20px -28px 18px;aspect-ratio:21/8;max-height:46vh}
+  .backdrop.hero-trailer{aspect-ratio:16/9;max-height:62vh}
+  .auto-scroll{margin:0 -28px;padding:0 28px 4px}
+  .genre-chips{margin:4px -28px 2px;padding:2px 28px 4px}
+  .grid{grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:18px 14px}
+  .sug{width:142px}
+  .stack .spread .cover{width:142px}
+  .up-card{width:290px}
+  .hero{gap:20px}
+  .empty-state .primary,.empty-state .ghost-btn{margin-left:auto;margin-right:auto}
+  .hero .cover{width:140px;height:210px}
+  .hero h3{font-size:26px}
+  .sum{grid-template-columns:repeat(4,1fr)}
+  .ep .still{width:200px}
+  .p-nav a{font-size:12px;padding:10px 0 14px}
+  .p-nav svg{width:25px;height:25px}
+  .toast{width:min(520px,calc(100% - 56px));bottom:calc(96px + env(safe-area-inset-bottom,0px))}
+}
+
+/* PC and landscape tablets: side navigation, centered and capped */
+@media (min-width:1024px){
+  body{background:var(--bg)}
+  .app{display:grid;grid-template-columns:210px minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);max-width:1440px;border-left:1px solid var(--line);border-right:1px solid var(--line)}
+  .p-top{grid-column:2;grid-row:1}
+  .p-body{grid-column:2;grid-row:2;padding:22px 36px 40px}
+  .p-nav{grid-column:1;grid-row:1/3;display:flex;flex-direction:column;gap:2px;border-top:0;border-right:1px solid var(--line);padding:16px 10px;overflow-y:auto}
+  .p-nav a{flex-direction:row;justify-content:flex-start;gap:12px;padding:11px 14px;border-radius:10px;font:500 14.5px var(--body)}
+  .p-nav a:hover{background:var(--screen)}
+  .p-nav a[aria-current="true"]{background:var(--accent-soft)}
+  .p-nav svg{width:22px;height:22px;flex:none}
+  .badge{position:static;margin-left:auto}
+  .backdrop{margin:-22px -36px 20px}
+  .auto-scroll{margin:0 -36px;padding:0 36px 4px}
+  .genre-chips{margin:4px -36px 2px;padding:2px 36px 4px}
+  .grid{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}
+  .sug{width:156px}
+  .stack .spread .cover{width:156px}
+  .toast{bottom:28px}
+}
