@@ -1595,7 +1595,15 @@ Object.assign(actions, {
   'sign-in': async () => { try { await sync.signIn(); await sync.syncNow(); toast('Signed in. Your lists are backed up.'); } catch (e) { toast(e.message, 4000); } redraw(); },
   'sync-now': async () => { try { await sync.syncNow({ interactive: true }); toast('Synced'); } catch (e) { toast(e.message, 4000); } redraw(); },
   'sign-out': () => { sync.signOut(); redraw(); },
+  // Inside Home Assistant: hand the backup file to the phone's share sheet (pick Drive there).
+  'drive-share': () => {
+    const file = new File([store.exportJSON()], `movie-show-tracker-${localDay()}.json`, { type: 'application/json' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      navigator.share({ files: [file], title: 'Movie & Show backup' }).then(() => toast('Backup shared')).catch(() => {});
+    } else actions.export();
+  },
   export: () => {
+    if (framed) return actions['drive-share']();
     const blob = new Blob([store.exportJSON()], { type: 'application/json' });
     const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `movie-show-tracker-${localDay()}.json` });
     a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
@@ -1606,6 +1614,9 @@ Object.assign(actions, {
     inp.click();
   },
 });
+
+// Running inside a Home Assistant dashboard (a frame)? Google sign-in can't open there.
+const framed = (() => { try { return window.top !== window; } catch { return true; } })();
 
 function syncLine(st) {
   if (!sync.isSignedIn()) return 'Not signed in. Your lists are saved on this device only.';
@@ -1695,13 +1706,15 @@ async function renderMe() {
       <p class="author" style="margin:0 0 8px">Discover shows these as quick filters, Overview leans toward them, and your Library can filter by them.</p>
       ${genreCat?.list?.length ? `<div class="chips">${genreCat.list.map((g) => `<button class="chip" data-a="genre-toggle" data-v="${esc(g.name)}" aria-pressed="${(s.genres || []).includes(g.name)}">${esc(g.name)}</button>`).join('')}</div>` : '<p class="author" style="margin:0">Genres load when you\'re online.</p>'}</div>
 
-    <div class="card"><h3>Google Drive backup</h3>
+    ${framed ? `<div class="card"><h3>Google Drive backup</h3>
+      <p class="author">Inside Home Assistant, Google sign-in can't open, so backups go through your phone's share sheet. <b>Save</b>: pick <b>Drive</b> (or Save to Files › Google Drive). <b>Restore</b>: tap <b>Browse</b> › <b>Google Drive</b> and open your backup.</p>
+      <div class="btn-pair"><button class="primary" style="margin:0" data-a="drive-share">Save to Google Drive</button><button class="ghost-btn" data-a="import">Restore from Google Drive</button></div></div>` : `<div class="card"><h3>Google Drive backup</h3>
       <p class="author">Your lists are saved on this device and backed up to a private app folder in your Google Drive, so they follow you between phone and PC.</p>
       ${store.builtIn.google ? '' : `<div class="name-edit" style="margin-bottom:8px"><input id="gcid" value="${esc(s.googleClientId)}" placeholder="OAuth client ID" style="width:100%"><button class="text-btn" id="save-gcid">Save</button></div>`}
       ${sync.isSignedIn()
         ? '<div class="btn-pair"><button class="primary" style="margin:0" data-a="sync-now">Sync now</button><button class="ghost-btn" data-a="sign-out">Sign out</button></div>'
         : `<button class="primary" data-a="sign-in" ${s.googleClientId ? '' : 'disabled'}>Sign in with Google</button>`}
-      <p class="muted-note" id="sync-line" style="margin-bottom:0">${esc(syncLine(st))}</p></div>
+      <p class="muted-note" id="sync-line" style="margin-bottom:0">${esc(syncLine(st))}</p></div>`}
 
     <div class="card"><h3>Import from Trakt</h3>
       ${importing ? `<p class="author" id="import-line" style="margin:0">Getting posters… ${importing.done} of ${importing.total}</p>`
