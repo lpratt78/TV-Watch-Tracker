@@ -35,10 +35,35 @@ function savedToken() {
   } catch { return null; }
 }
 
+// iPhone home-screen apps can't get an answer back from Google's pop-up window, so there the app
+// goes to Google's sign-in page itself and Google sends it back (the script at the top of index.html keeps the result).
+const REDIR_KEY = 'wt.gredir';
+const RESUME_KEY = 'wt.gresume';
+const iosApp = () => navigator.standalone === true;
+function redirectSignIn(clientId, prompt) {
+  const st = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  localStorage.setItem(REDIR_KEY, JSON.stringify({ st, ret: location.href }));
+  const params = { client_id: clientId, redirect_uri: new URL('./', location.href).href, response_type: 'token', scope: SCOPE, state: st, include_granted_scopes: 'true' };
+  if (prompt) params.prompt = prompt;
+  location.href = `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams(params)}`;
+}
+// After coming back from Google's sign-in page: 'ok', 'error', or null if this wasn't a return from Google.
+export function takeRedirectResult() {
+  const r = localStorage.getItem(RESUME_KEY);
+  if (!r) return null;
+  localStorage.removeItem(RESUME_KEY);
+  if (r === 'ok') saveSettings({ autoSync: true });
+  return r;
+}
+
 // Must be called from a user gesture (button tap) the first time, so the popup isn't blocked.
 export async function signIn({ interactive = true } = {}) {
   const { googleClientId } = getSettings();
   if (!googleClientId) throw new Error('Add your Google OAuth client ID in Settings first.');
+  if (iosApp() && interactive) {
+    redirectSignIn(googleClientId, getSettings().autoSync ? '' : 'select_account');
+    return new Promise(() => {}); // the app leaves for Google's page; it picks up again when Google sends it back
+  }
   await loadGis();
   return new Promise((resolve, reject) => {
     tokenClient = window.google.accounts.oauth2.initTokenClient({

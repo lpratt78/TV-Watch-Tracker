@@ -1761,7 +1761,13 @@ async function startup() {
   try { updating = sessionStorage.getItem('wt.updReload') === '1'; sessionStorage.removeItem('wt.updReload'); } catch { /* ignore */ }
   if (!updating && location.hash !== '#/home') history.replaceState(null, '', '#/home');
   await route();
-  if (sync.isSignedIn() && sync.hasValidToken()) {
+  const googleBack = sync.takeRedirectResult();
+  if (googleBack === 'ok') {
+    try { await sync.syncNow(); toast('Signed in. Your lists are backed up.'); } catch (e) { toast(`Sync failed: ${e.message}`, 4000); }
+    redraw();
+  } else if (googleBack) {
+    toast('Google sign-in did not finish. Try again.', 4000);
+  } else if (sync.isSignedIn() && sync.hasValidToken()) {
     try { await sync.syncNow(); } catch (e) { console.warn('Sync failed', e); }
   } else if (sync.isSignedIn()) sync.preload();
   if (store.getSettings().tmdbKey) {

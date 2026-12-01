@@ -7,6 +7,16 @@
   <meta name="description" content="Track movies and shows you want to watch, are watching, and have watched.">
   <meta name="theme-color" content="#1d6b58" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#12171d" media="(prefers-color-scheme: dark)">
+  <script>/* Google sign-in coming back to the iPhone home-screen app: keep the result, then carry on loading the app. */
+  (function () { try {
+    var h = location.hash; if (!/[#&](access_token|error)=/.test(h)) return;
+    var s = JSON.parse(localStorage.getItem("wt.gredir") || "null"), p = new URLSearchParams(h.slice(1));
+    if (!s || p.get("state") !== s.st) return;
+    localStorage.removeItem("wt.gredir");
+    if (p.get("access_token")) { localStorage.setItem("wt.gtoken", JSON.stringify({ token: p.get("access_token"), expiresAt: Date.now() + (Number(p.get("expires_in")) || 3600) * 1000 })); localStorage.setItem("wt.gresume", "ok"); }
+    else localStorage.setItem("wt.gresume", "error");
+    history.replaceState(null, "", s.ret);
+  } catch (e) {} })();</script>
   <script>try { var t = localStorage.getItem("wt.theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch (e) {}</script>
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
