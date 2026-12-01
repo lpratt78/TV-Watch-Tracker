@@ -265,9 +265,16 @@ window.addEventListener('hashchange', route);
 const actions = {
   retry: () => redraw(),
   back: () => { if (history.length > 1) history.back(); else location.hash = '#/home'; },
+  // Top-right button: sync with Google Drive (if signed in), then check for new seasons and releases.
   refresh: async (el) => {
-    el.disabled = true; el.textContent = 'Checking…';
-    try { await checkUpdates({ force: true }); toast('Everything is up to date.'); } catch (e) { toast(e.message, 4000); }
+    el.disabled = true;
+    let synced = false;
+    if (sync.isSignedIn()) {
+      el.textContent = 'Syncing…';
+      try { await sync.syncNow({ interactive: true }); synced = true; } catch (e) { toast(`Sync failed: ${e.message}`, 4000); }
+    }
+    el.textContent = 'Checking…';
+    try { await checkUpdates({ force: true }); toast(synced ? 'Synced and up to date.' : 'Everything is up to date.'); } catch (e) { toast(e.message, 4000); }
     redraw();
   },
   'quick-add': (el) => {
@@ -320,7 +327,7 @@ function nextUp(it) {
 
 function renderHome() {
   const y = YEAR();
-  const top = `<h2>Movie &amp; Show Tracker</h2><button class="icon-btn" data-a="refresh">↻ Refresh</button>`;
+  const top = `<h2>Movie &amp; Show Tracker</h2><button class="icon-btn" data-a="refresh" title="Sync with Google Drive and check for new episodes">↻ ${sync.isSignedIn() ? 'Sync' : 'Refresh'}</button>`;
   const all = store.listItems();
   const hasKey = !!store.getSettings().tmdbKey;
   const homeRows = ['trending-tv', 'for-you', 'popular-tv', 'new-tv'];
@@ -1769,6 +1776,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
   if (hiddenAt && Date.now() - hiddenAt > 30 * 60e3 && location.hash !== '#/home') location.hash = '#/home';
   hiddenAt = 0;
+  if (sync.isSignedIn() && sync.hasValidToken()) sync.syncNow().catch(() => {});
   if (store.getSettings().tmdbKey) checkUpdates().catch(() => {});
 });
 if ('serviceWorker' in navigator) {
