@@ -153,6 +153,26 @@ async function upload(token, id, data) {
   return newId;
 }
 
+// Google Drive Save and Restore buttons (outside Home Assistant). They work like the S: drive buttons:
+// Save replaces the copy in Drive with this device's lists, Restore replaces this device's lists with the copy in Drive.
+async function driveToken() { return savedToken() || await signIn(); }
+function markSynced() { const now = Date.now(); localStorage.setItem('wt.lastSync', String(now)); setState({ status: 'ok', lastSync: now, error: null }); }
+export async function driveSaveLocal() {
+  const token = await driveToken();
+  let id = await findFile(token);
+  if (id && !(await download(token, id))) id = await findFile(token);
+  await upload(token, id, getLibrary());
+  markSynced();
+}
+export async function driveRestore() {
+  const token = await driveToken();
+  const id = await findFile(token);
+  const remote = id ? await download(token, id) : null;
+  if (!remote) throw new Error('Nothing has been saved to Google Drive yet. Tap Save to Google Drive first.');
+  setLibrary(remote);
+  markSynced();
+}
+
 let syncing = null;
 // Pull, merge, push. `interactive` allows a sign-in popup when the token has expired.
 export function syncNow({ interactive = false } = {}) {

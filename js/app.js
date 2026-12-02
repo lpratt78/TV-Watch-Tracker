@@ -4,9 +4,10 @@ import * as store from './store.js';
 import * as T from './tmdb.js';
 import { checkUpdates, unseenCount, daysUntil } from './updates.js';
 import * as sync from './sync.js';
+import { makeLocalFolder } from './localfolder.js';
 import { readZip, parseTrakt, summarize } from './trakt.js';
 
-const APP_VERSION = '0.9.9';
+const APP_VERSION = '0.9.14';
 const $id = (id) => document.getElementById(id);
 const topEl = $id('top');
 const bodyEl = $id('body');
@@ -1625,6 +1626,75 @@ Object.assign(actions, {
 // Running inside a Home Assistant dashboard (a frame)? Google sign-in can't open there.
 const framed = (() => { try { return window.top !== window; } catch { return true; } })();
 
+// ---------- Backup & sync card (the same card in Movie Tracker, Weekly Budget and Book Tracker) ----------
+// Three ways to keep a copy: the S: drive (shared through Home Assistant), Google Drive, and a folder on this device.
+const folder = makeLocalFolder({ key: 'movie-tracker', fileName: 'movie-show-tracker-backup.json', datedName: `movie-show-tracker-${localDay()}.json`, framed });
+folder.ready().then(() => { if (current.name === 'me' && folder.folderName()) redraw(); });
+const SDRIVE_KEY = 'wt.showSDrive';
+// Show the S: drive section? Until you choose, it shows inside Home Assistant and hides everywhere else.
+function showSDrive() { try { const v = localStorage.getItem(SDRIVE_KEY); if (v !== null) return v === '1'; } catch { /* ignore */ } return sync.haMode(); }
+let driveRestoreArmed = false, driveBusy = '', driveMsg = null;
+const bsTime = (t) => new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+function backupCard(s, st) {
+  const ha = sync.haMode(), sd = showSDrive(), gOauth = !framed;
+  const sdrive = !sd ? '' : `<div class="bs-sec">
+      <div class="bs-head"><b>S: drive</b><span class="bs-tag">${ha ? 'Shared' : 'Home Assistant only'}</span></div>
+      <p class="author">${ha ? 'Shared with everyone who uses this app in Home Assistant (AppBackups\\movie-tracker.json). It syncs when the app opens, when you come back to it, and a few seconds after changes. Both people\'s changes are kept.'
+        : 'Works when the app is opened from the Home Assistant dashboard. Open it there to sync.'}</p>
+      <button class="primary" data-a="sync-now" ${ha ? '' : 'disabled'}>⟳ Sync now</button>
+      ${ha ? `<p class="muted-note" id="sync-line">${esc(syncLine(st))}</p>` : ''}
+      <div class="btn-pair"><button class="ghost-btn" data-a="ha-save" ${ha ? '' : 'disabled'}>Save to S: drive</button><button class="ghost-btn" data-a="ha-restore" ${ha ? '' : 'disabled'}>${haRestoreArmed ? 'Tap again to replace' : 'Restore from S: drive'}</button></div>
+      <p class="muted-note">Save replaces the shared copy with this device's lists. Restore replaces this device's lists with the shared copy.</p></div>`;
+  const signedIn = gOauth && !ha && sync.isSignedIn();
+  const gNote = !gOauth ? 'Save opens your phone\'s share menu: pick <b>Drive</b>. Restore opens the file picker: go to <b>Google Drive</b> and open your backup.'
+    : 'Kept in a private app folder in your Google Drive, so your lists can follow you between phone and PC. The first time, Google asks which account to use.';
+  const gLine = driveBusy ? driveBusy : driveMsg ? driveMsg.t : signedIn ? syncLine(st) : '';
+  const google = `<div class="bs-sec">
+      <div class="bs-head"><b>Google Drive</b>${signedIn ? '<button class="text-btn" data-a="sign-out">Sign out</button>' : ''}</div>
+      <p class="author">${gNote}</p>
+      ${gOauth && !store.builtIn.google ? `<div class="name-edit" style="margin-bottom:8px"><input id="gcid" value="${esc(s.googleClientId)}" placeholder="OAuth client ID" style="width:100%"><button class="text-btn" id="save-gcid">Save</button></div>` : ''}
+      <div class="btn-pair"><button class="ghost-btn" data-a="g-save" ${gOauth && !s.googleClientId ? 'disabled' : ''}>Save to Google Drive</button><button class="ghost-btn" data-a="g-restore" ${gOauth && !s.googleClientId ? 'disabled' : ''}>${driveRestoreArmed ? 'Tap again to replace' : 'Restore from Google Drive'}</button></div>
+      <p class="muted-note${driveMsg && driveMsg.err ? ' bs-err' : ''}" id="g-line">${gOauth ? esc(gLine) || 'Save replaces the copy in Google Drive with this device\'s lists. Restore replaces this device\'s lists with that copy.' : 'Restore adds what\'s in the backup to the lists on this device.'}</p></div>`;
+  const fname = folder.folderName();
+  const local = `<div class="bs-sec">
+      <div class="bs-head"><b>This device</b>${folder.canPick() ? `<button class="text-btn" data-a="folder-pick">${fname ? 'Change folder' : 'Choose folder'}</button>` : ''}</div>
+      <p class="author">${folder.canPick() ? (fname ? `Saves <b>movie-show-tracker-backup.json</b> in your <b>${esc(fname)}</b> folder.` : 'Choose a folder on this computer to keep your backup in, or pick where to save each time.')
+        : 'Save asks where to put the backup file (on iPhone, pick <b>Save to Files</b> and choose a folder). Restore lets you open it from any folder.'}</p>
+      <div class="btn-pair"><button class="ghost-btn" data-a="folder-save">${fname ? 'Save to folder' : 'Save a backup file'}</button><button class="ghost-btn" data-a="folder-restore">${fname ? 'Restore from folder' : 'Restore from a backup file'}</button></div>
+      <p class="muted-note">Restore adds what's in the backup to the lists on this device.</p></div>`;
+  return `<div class="card bs-card"><h3>Backup &amp; sync</h3>
+      <div class="toggle-row bs-toggle"><div>Show S: drive<small>For syncing with your household through Home Assistant. Turn off if you don't use it.</small></div><button class="switch" role="switch" aria-checked="${sd}" aria-label="Show S: drive" data-a="sdrive-toggle"></button></div>
+      ${sdrive}${google}${local}</div>`;
+}
+const gWork = async (label, fn) => {
+  driveBusy = label; driveMsg = null; redraw();
+  try { driveMsg = { t: await fn() }; } catch (e) { driveMsg = { t: e.message, err: true }; }
+  driveBusy = ''; redraw();
+};
+Object.assign(actions, {
+  'sdrive-toggle': () => { try { localStorage.setItem(SDRIVE_KEY, showSDrive() ? '0' : '1'); } catch { /* ignore */ } redraw(); },
+  'g-save': () => {
+    if (framed) return actions['drive-share']();
+    gWork('Saving to Google Drive…', async () => { await sync.driveSaveLocal(); return `Saved to Google Drive ${bsTime(Date.now())}.`; });
+  },
+  'g-restore': () => {
+    if (framed) return actions.import();
+    if (!driveRestoreArmed) { driveRestoreArmed = true; redraw(); setTimeout(() => { driveRestoreArmed = false; }, 8000); return; }
+    driveRestoreArmed = false;
+    gWork('Getting your lists from Google Drive…', async () => { await sync.driveRestore(); return 'Restored from Google Drive.'; });
+  },
+  'folder-pick': async () => { try { const n = await folder.choose(); if (n) toast(`Backups will be saved in ${n}`); } catch (e) { toast(e.message, 4000); } redraw(); },
+  'folder-save': async () => {
+    try {
+      const r = await folder.save(store.exportJSON());
+      if (r) toast(r.where === 'share' ? 'Backup handed off' : r.where === 'download' ? 'Backup file saved' : `Saved to ${r.where}`);
+    } catch (e) { toast(e.message, 4000); }
+  },
+  'folder-restore': async () => {
+    try { const f = await folder.restore(); if (!f) return; store.importJSON(f.text); toast('Backup restored and merged'); redraw(); } catch (e) { toast(e.message || 'That file isn\'t a backup from this app.', 4000); }
+  },
+});
+
 function syncLine(st) {
   if (!sync.isSignedIn()) return 'Not signed in. Your lists are saved on this device only.';
   const when = st.lastSync ? `Last synced ${new Date(st.lastSync).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}` : 'Not synced yet';
@@ -1713,26 +1783,7 @@ async function renderMe() {
       <p class="author" style="margin:0 0 8px">Discover shows these as quick filters, Overview leans toward them, and your Library can filter by them.</p>
       ${genreCat?.list?.length ? `<div class="chips">${genreCat.list.map((g) => `<button class="chip" data-a="genre-toggle" data-v="${esc(g.name)}" aria-pressed="${(s.genres || []).includes(g.name)}">${esc(g.name)}</button>`).join('')}</div>` : '<p class="author" style="margin:0">Genres load when you\'re online.</p>'}</div>
 
-    <div class="card"><h3>Backup &amp; sync</h3>
-      ${sync.haMode() ? `<p class="author" style="font-weight:600;margin:10px 0 4px">Shared sync (Home Assistant)</p>
-      <p class="author" style="margin:0 0 8px">Syncs with everyone using this app in Home Assistant, through the S: drive (AppBackups\\movie-tracker.json). It syncs when the app opens, when you come back to it, and a few seconds after changes. Both people's changes are kept.</p>
-      <button class="primary" style="margin:0" data-a="sync-now">⟳ Sync now</button>
-      <p class="muted-note" id="sync-line">${esc(syncLine(st))}</p>
-      <p class="author" style="font-weight:600;margin:12px 0 4px">S: drive</p>
-      <div class="btn-pair"><button class="ghost-btn" data-a="ha-save">Save to S: drive</button><button class="ghost-btn" data-a="ha-restore">${haRestoreArmed ? 'Tap again to replace' : 'Restore from S: drive'}</button></div>
-      <p class="muted-note" style="margin-top:6px">Save replaces the shared copy with this device's lists. Restore replaces this device's lists with the shared copy.</p>`
-      : framed ? `<p class="author" style="font-weight:600;margin:10px 0 4px">Google Drive</p>
-      <p class="author" style="margin:0 0 8px">Save opens your phone's share menu: pick <b>Drive</b>. Restore opens the file picker: go to <b>Google Drive</b> and open your backup.</p>
-      <div class="btn-pair"><button class="ghost-btn" data-a="drive-share">Save to Google Drive</button><button class="ghost-btn" data-a="import">Restore from Google Drive</button></div>`
-      : `<p class="author" style="font-weight:600;margin:10px 0 4px">Google Drive</p>
-      <p class="author" style="margin:0 0 8px">Your lists are backed up to a private app folder in your Google Drive, so they follow you between phone and PC.</p>
-      ${store.builtIn.google ? '' : `<div class="name-edit" style="margin-bottom:8px"><input id="gcid" value="${esc(s.googleClientId)}" placeholder="OAuth client ID" style="width:100%"><button class="text-btn" id="save-gcid">Save</button></div>`}
-      ${sync.isSignedIn()
-        ? '<div class="btn-pair"><button class="primary" style="margin:0" data-a="sync-now">⟳ Sync now</button><button class="ghost-btn" data-a="sign-out">Sign out</button></div>'
-        : `<button class="primary" data-a="sign-in" ${s.googleClientId ? '' : 'disabled'}>Sign in with Google</button>`}
-      <p class="muted-note" id="sync-line">${esc(syncLine(st))}</p>`}
-      <p class="author" style="font-weight:600;margin:12px 0 4px">This device</p>
-      <div class="btn-pair"><button class="ghost-btn" data-a="export">Save a backup file</button><button class="ghost-btn" data-a="import">Restore from a backup file</button></div></div>
+    ${backupCard(s, st)}
 
     <div class="card"><h3>Import from Trakt</h3>
       ${importing ? `<p class="author" id="import-line" style="margin:0">Getting posters… ${importing.done} of ${importing.total}</p>`
