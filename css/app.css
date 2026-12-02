@@ -460,3 +460,16 @@ section[data-home-row] .section-h{margin-top:18px}
   .stack .spread .cover{width:156px}
   .toast{bottom:28px}
 }
+
+/* Backup & sync card: the same card in Movie Tracker, Weekly Budget and Book Tracker. */
+.bs-card h3{margin-bottom:2px}
+.bs-card .bs-toggle{border-top:0;padding:6px 0 10px}
+.bs-sec{border-top:1px solid var(--line);padding-top:12px;margin-top:2px}
+.bs-sec+.bs-sec{margin-top:4px}
+.bs-sec .author{margin:0 0 8px}
+.bs-sec .primary{margin:0}
+.bs-sec .muted-note{margin:8px 0 10px}
+.bs-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:4px;font-size:14px}
+.bs-tag{font-size:11px;font-weight:600;color:var(--accent);background:var(--accent-soft);border-radius:999px;padding:2px 8px}
+.bs-err{color:var(--red)}
+.btn-pair .ghost-btn:disabled{opacity:.45;cursor:default}
