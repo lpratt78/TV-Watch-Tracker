@@ -1200,6 +1200,7 @@ async function renderSeason(r) {
 // ---------- Your lists ----------
 let renaming = null;
 let confirmDelete = null;
+let haRestoreArmed = false;
 Object.assign(actions, {
   'mylist-open': (el) => { location.hash = `#/list/${encodeURIComponent(el.dataset.v)}`; },
   'mylist-create': () => { try { store.createList($('#ml-new').value); toast('List created'); } catch (e) { toast(e.message); } redraw(); },
@@ -1595,6 +1596,12 @@ Object.assign(actions, {
   'sign-in': async () => { try { await sync.signIn(); await sync.syncNow(); toast('Signed in. Your lists are backed up.'); } catch (e) { toast(e.message, 4000); } redraw(); },
   'sync-now': async () => { try { await sync.syncNow({ interactive: true }); toast('Synced'); } catch (e) { toast(e.message, 4000); } redraw(); },
   'sign-out': () => { sync.signOut(); redraw(); },
+  'ha-save': async () => { try { await sync.haSaveLocal(); toast('Saved to the S: drive'); } catch (e) { toast(e.message, 4000); } redraw(); },
+  'ha-restore': async () => {
+    if (!haRestoreArmed) { haRestoreArmed = true; redraw(); setTimeout(() => { haRestoreArmed = false; }, 8000); return; }
+    haRestoreArmed = false;
+    try { await sync.haRestore(); toast('Restored from the S: drive'); } catch (e) { toast(e.message, 4000); } redraw();
+  },
   // Inside Home Assistant: hand the backup file to the phone's share sheet (pick Drive there).
   'drive-share': () => {
     const file = new File([store.exportJSON()], `movie-show-tracker-${localDay()}.json`, { type: 'application/json' });
@@ -1706,15 +1713,26 @@ async function renderMe() {
       <p class="author" style="margin:0 0 8px">Discover shows these as quick filters, Overview leans toward them, and your Library can filter by them.</p>
       ${genreCat?.list?.length ? `<div class="chips">${genreCat.list.map((g) => `<button class="chip" data-a="genre-toggle" data-v="${esc(g.name)}" aria-pressed="${(s.genres || []).includes(g.name)}">${esc(g.name)}</button>`).join('')}</div>` : '<p class="author" style="margin:0">Genres load when you\'re online.</p>'}</div>
 
-    ${framed ? `<div class="card"><h3>Google Drive backup</h3>
-      <p class="author">Inside Home Assistant, Google sign-in can't open, so backups go through your phone's share sheet. <b>Save</b>: pick <b>Drive</b> (or Save to Files › Google Drive). <b>Restore</b>: tap <b>Browse</b> › <b>Google Drive</b> and open your backup.</p>
-      <div class="btn-pair"><button class="primary" style="margin:0" data-a="drive-share">Save to Google Drive</button><button class="ghost-btn" data-a="import">Restore from Google Drive</button></div></div>` : `<div class="card"><h3>Google Drive backup</h3>
-      <p class="author">Your lists are saved on this device and backed up to a private app folder in your Google Drive, so they follow you between phone and PC.</p>
+    <div class="card"><h3>Backup &amp; sync</h3>
+      ${sync.haMode() ? `<p class="author" style="font-weight:600;margin:10px 0 4px">Shared sync (Home Assistant)</p>
+      <p class="author" style="margin:0 0 8px">Syncs with everyone using this app in Home Assistant, through the S: drive (AppBackups\\movie-tracker.json). It syncs when the app opens, when you come back to it, and a few seconds after changes. Both people's changes are kept.</p>
+      <button class="primary" style="margin:0" data-a="sync-now">⟳ Sync now</button>
+      <p class="muted-note" id="sync-line">${esc(syncLine(st))}</p>
+      <p class="author" style="font-weight:600;margin:12px 0 4px">S: drive</p>
+      <div class="btn-pair"><button class="ghost-btn" data-a="ha-save">Save to S: drive</button><button class="ghost-btn" data-a="ha-restore">${haRestoreArmed ? 'Tap again to replace' : 'Restore from S: drive'}</button></div>
+      <p class="muted-note" style="margin-top:6px">Save replaces the shared copy with this device's lists. Restore replaces this device's lists with the shared copy.</p>`
+      : framed ? `<p class="author" style="font-weight:600;margin:10px 0 4px">Google Drive</p>
+      <p class="author" style="margin:0 0 8px">Save opens your phone's share menu: pick <b>Drive</b>. Restore opens the file picker: go to <b>Google Drive</b> and open your backup.</p>
+      <div class="btn-pair"><button class="ghost-btn" data-a="drive-share">Save to Google Drive</button><button class="ghost-btn" data-a="import">Restore from Google Drive</button></div>`
+      : `<p class="author" style="font-weight:600;margin:10px 0 4px">Google Drive</p>
+      <p class="author" style="margin:0 0 8px">Your lists are backed up to a private app folder in your Google Drive, so they follow you between phone and PC.</p>
       ${store.builtIn.google ? '' : `<div class="name-edit" style="margin-bottom:8px"><input id="gcid" value="${esc(s.googleClientId)}" placeholder="OAuth client ID" style="width:100%"><button class="text-btn" id="save-gcid">Save</button></div>`}
       ${sync.isSignedIn()
-        ? '<div class="btn-pair"><button class="primary" style="margin:0" data-a="sync-now">Sync now</button><button class="ghost-btn" data-a="sign-out">Sign out</button></div>'
+        ? '<div class="btn-pair"><button class="primary" style="margin:0" data-a="sync-now">⟳ Sync now</button><button class="ghost-btn" data-a="sign-out">Sign out</button></div>'
         : `<button class="primary" data-a="sign-in" ${s.googleClientId ? '' : 'disabled'}>Sign in with Google</button>`}
-      <p class="muted-note" id="sync-line" style="margin-bottom:0">${esc(syncLine(st))}</p></div>`}
+      <p class="muted-note" id="sync-line">${esc(syncLine(st))}</p>`}
+      <p class="author" style="font-weight:600;margin:12px 0 4px">This device</p>
+      <div class="btn-pair"><button class="ghost-btn" data-a="export">Save a backup file</button><button class="ghost-btn" data-a="import">Restore from a backup file</button></div></div>
 
     <div class="card"><h3>Import from Trakt</h3>
       ${importing ? `<p class="author" id="import-line" style="margin:0">Getting posters… ${importing.done} of ${importing.total}</p>`
@@ -1724,9 +1742,6 @@ async function renderMe() {
           <div class="btn-pair"><button class="primary" style="margin:0" data-a="trakt-go">Import ${traktPreview.summary.total}</button><button class="ghost-btn" data-a="trakt-cancel">Cancel</button></div>`
         : `<p class="author">Bring in your watched history, what you're partway through, and your Trakt lists. Use the zip from trakt.tv: Settings › Data › Export.</p>
           <button class="ghost-btn" style="border-style:solid" data-a="trakt-pick">Choose Trakt export file</button>`}</div>
-
-    <div class="card"><h3>Backup file</h3><p class="author">Download or restore your lists as a file.</p>
-      <div class="btn-pair"><button class="ghost-btn" data-a="export">Export</button><button class="ghost-btn" data-a="import">Import</button></div></div>
 
     <a class="link-row" href="#/about">About and credits <span>›</span></a>`;
 
@@ -1774,6 +1789,7 @@ async function startup() {
   try { updating = sessionStorage.getItem('wt.updReload') === '1'; sessionStorage.removeItem('wt.updReload'); } catch { /* ignore */ }
   if (!updating && location.hash !== '#/home') history.replaceState(null, '', '#/home');
   await route();
+  await sync.initHA();
   const googleBack = sync.takeRedirectResult();
   if (googleBack === 'ok') {
     try { await sync.syncNow(); toast('Signed in. Your lists are backed up.'); } catch (e) { toast(`Sync failed: ${e.message}`, 4000); }

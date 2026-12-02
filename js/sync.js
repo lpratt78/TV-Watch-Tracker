@@ -1,6 +1,7 @@
 // Google Drive sync using the hidden appDataFolder (scope: drive.appdata).
 // The app only ever sees its own file; it cannot read anything else in Drive.
 import { getSettings, saveSettings, getLibrary, setLibrary, mergeLibraries, emit } from './store.js';
+import { HA } from './habridge.js';
 
 const SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
 const FILE_NAME = 'watch-tracker.json';
@@ -91,8 +92,17 @@ export function signOut() {
   setState({ status: 'off', error: null });
 }
 
-export const isSignedIn = () => !!getSettings().autoSync;
-export const hasValidToken = () => !!savedToken();
+// Inside the Home Assistant dashboard, lists sync through S:\AppBackups\movie-tracker.json (shared by everyone who uses it there).
+let haOn = false;
+export const haMode = () => haOn;
+export async function initHA() { haOn = await HA.ready(); if (haOn && state.status === 'off') setState({ status: 'idle' }); return haOn; }
+// Put this device's lists on S: as they are (replaces the shared copy).
+export async function haSaveLocal() { await HA.save(JSON.stringify(getLibrary())); const now = Date.now(); localStorage.setItem('wt.lastSync', String(now)); setState({ status: 'ok', lastSync: now }); }
+// Replace this device's lists with the shared copy on S:.
+export async function haRestore() { const t = await HA.load(); if (!t) throw new Error('Nothing has been saved to the S: drive yet.'); setLibrary(JSON.parse(t)); const now = Date.now(); localStorage.setItem('wt.lastSync', String(now)); setState({ status: 'ok', lastSync: now }); }
+
+export const isSignedIn = () => haOn || !!getSettings().autoSync;
+export const hasValidToken = () => haOn || !!savedToken();
 
 async function api(token, url, opts = {}) {
   const res = await fetch(url, { ...opts, headers: { authorization: `Bearer ${token}`, ...(opts.headers || {}) } });
@@ -148,6 +158,21 @@ let syncing = null;
 export function syncNow({ interactive = false } = {}) {
   if (syncing) return syncing;
   syncing = (async () => {
+    if (haOn) {
+      setState({ status: 'syncing', error: null });
+      try {
+        const text = await HA.load();
+        const remote = text ? JSON.parse(text) : null;
+        const local = getLibrary();
+        const merged = remote ? mergeLibraries(local, remote) : local;
+        setLibrary(merged, { silent: JSON.stringify(merged.items) === JSON.stringify(local.items) && JSON.stringify(merged.seenUpdates) === JSON.stringify(local.seenUpdates) });
+        if (!text || JSON.stringify(merged) !== text) await HA.save(JSON.stringify(merged));
+        const now = Date.now();
+        localStorage.setItem('wt.lastSync', String(now));
+        setState({ status: 'ok', lastSync: now });
+      } catch (e) { setState({ status: 'error', error: e.message }); throw e; }
+      return;
+    }
     if (!navigator.onLine) { setState({ status: 'offline' }); return; }
     let token = savedToken();
     if (!token) {
