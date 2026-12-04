@@ -1,5 +1,9 @@
 // Service worker: offline app shell, cached TMDB images, network-first TMDB API.
+<<<<<<< HEAD
 const VERSION = 'wt-v0.9.16';
+=======
+const VERSION = 'wt-v0.9.17';
+>>>>>>> origin/main
 const SHELL = `${VERSION}-shell`;
 const IMAGES = 'wt-images';
 const API = 'wt-api';
