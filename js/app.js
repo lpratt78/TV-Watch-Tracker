@@ -7,7 +7,7 @@ import * as sync from './sync.js';
 import { makeLocalFolder } from './localfolder.js';
 import { readZip, parseTrakt, summarize } from './trakt.js';
 
-const APP_VERSION = '0.9.19';
+const APP_VERSION = '0.9.20';
 const $id = (id) => document.getElementById(id);
 const topEl = $id('top');
 const bodyEl = $id('body');
@@ -770,12 +770,14 @@ async function renderLibrary(r) {
 // ---------- Discover ----------
 let discType = 'all';
 let discQuery = '';
-let discGenres = [];
+// Discover's genre chips last through a refresh (but not a fresh start of the app).
+let discGenres = (() => { try { return JSON.parse(sessionStorage.getItem('wt.discGenres') || '[]'); } catch { return []; } })();
+const saveDiscGenres = () => { try { sessionStorage.setItem('wt.discGenres', JSON.stringify(discGenres)); } catch { /* ignore */ } };
 let discSvc = 0;
 Object.assign(actions, {
   'disc-svc': (el) => { discSvc = Number(el.dataset.v) || 0; redraw(); },
   'disc-type': (el) => { discType = el.dataset.v; redraw(); },
-  'disc-genre': (el) => { discGenres = toggleGenre(discGenres, el.dataset.v); redraw(); },
+  'disc-genre': (el) => { discGenres = toggleGenre(discGenres, el.dataset.v); saveDiscGenres(); redraw(); },
   'refresh-discover': () => { T.clearMemo(); randomSalt++; redraw(); },
 });
 
@@ -2024,10 +2026,14 @@ async function startup() {
   if ('liveServices' in store.getSettings() || 'liveFeed' in store.getSettings()) store.removeSettings(['liveServices', 'liveFeed']);
   applyTheme(currentTheme());
   matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => applyTheme(currentTheme()));
-  // The app always opens on Overview, except right after an update reload.
+  // The app opens on Overview, except after a refresh (pull down to refresh, or an update reload): then it stays
+  // on the screen that was open, with the same scroll spot.
   let updating = false;
   try { updating = sessionStorage.getItem('wt.updReload') === '1'; sessionStorage.removeItem('wt.updReload'); } catch { /* ignore */ }
-  if (!updating && location.hash !== '#/home') history.replaceState(null, '', '#/home');
+  let refreshed = false;
+  try { refreshed = performance.getEntriesByType('navigation')[0]?.type === 'reload'; } catch { /* ignore */ }
+  if (!refreshed && performance.navigation) refreshed = performance.navigation.type === 1;
+  if (!updating && !refreshed && location.hash !== '#/home') history.replaceState(null, '', '#/home');
   await route();
   await sync.initHA();
   const googleBack = sync.takeRedirectResult();
