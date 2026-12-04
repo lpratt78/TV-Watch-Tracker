@@ -7,7 +7,7 @@ import * as sync from './sync.js';
 import { makeLocalFolder } from './localfolder.js';
 import { readZip, parseTrakt, summarize } from './trakt.js';
 
-const APP_VERSION = '0.9.15';
+const APP_VERSION = '0.9.16';
 const $id = (id) => document.getElementById(id);
 const topEl = $id('top');
 const bodyEl = $id('body');
@@ -391,11 +391,7 @@ function renderHome() {
         io.unobserve(en.target);
         const sc = en.target.querySelector('.shelf-scroll');
         loadRow(en.target.dataset.homeRow, 1, 'tv').then(({ items }) => {
-          let list = notInLibrary(items).filter((t) => t.type === 'tv');
-          // Lean toward the genres you picked under Me, unless that leaves too little.
-          const gs = myGenres();
-          if (gs.length) { const mine = list.filter((t) => inAnyGenre(t, gs)); if (mine.length >= 6) list = mine; }
-          list = list.slice(0, 20);
+          const list = notInLibrary(items).filter((t) => t.type === 'tv').slice(0, 20);
           sc.innerHTML = list.length ? list.map(sugCard).join('') : '<p class="author">Nothing new here right now.</p>';
           fillRunStatus(sc);
         }).catch((e) => { sc.outerHTML = errorBox(e); });
@@ -537,9 +533,39 @@ async function fetchMovieInfo() {
 // TMDB has separate movie and TV genre lists ("Action" vs "Action & Adventure"), so they're joined by name.
 const GENRE_KEY = 'wt.genres';
 let genreCat = (() => { try { return JSON.parse(localStorage.getItem(GENRE_KEY) || 'null'); } catch { return null; } })();
+// More genres than TMDB's own list: each is one or more TMDB keywords, looked up by name once and kept on this device.
+const EXTRA_GENRES = [
+  ['Anime', ['anime']], ['Superhero', ['superhero']], ['True Crime', ['true crime']], ['Based on a True Story', ['based on true story', 'based on a true story']],
+  ['Biography', ['biography']], ['Sports', ['sports', 'sport']], ['Martial Arts', ['martial arts']], ['Spy', ['spy', 'espionage']], ['Heist', ['heist']],
+  ['Time Travel', ['time travel']], ['Space', ['outer space', 'space travel']], ['Dystopia', ['dystopia']], ['Post-Apocalyptic', ['post-apocalyptic future', 'post-apocalyptic']],
+  ['Cyberpunk', ['cyberpunk']], ['Zombies', ['zombie']], ['Vampires', ['vampire']], ['Supernatural', ['supernatural']], ['Slasher', ['slasher']],
+  ['Haunted House', ['haunted house']], ['Psychological Thriller', ['psychological thriller']], ['Serial Killer', ['serial killer']], ['Mafia', ['mafia', 'organized crime']],
+  ['Disaster', ['disaster', 'natural disaster']], ['Survival', ['survival']], ['Military', ['military']], ['Romantic Comedy', ['romantic comedy']],
+  ['Dark Comedy', ['dark comedy']], ['Sitcom', ['sitcom']], ['Satire', ['satire']], ['Parody', ['parody', 'spoof']], ['Mockumentary', ['mockumentary']],
+  ['Stand-Up Comedy', ['stand-up comedy']], ['Musical', ['musical']], ['Coming of Age', ['coming of age']], ['High School', ['high school']],
+  ['Medical', ['medical drama', 'hospital']], ['Legal', ['legal drama', 'courtroom']], ['Political', ['politics', 'political thriller']], ['Christmas', ['christmas']],
+  ['Dinosaurs', ['dinosaur']], ['Cooking', ['cooking']], ['Miniseries', ['miniseries']], ['Film Noir', ['film noir', 'neo-noir']],
+];
+const GENRE_VER = 2;
+let genreRetryAt = 0;
+async function extraGenres() {
+  let failed = false;
+  const out = await Promise.all(EXTRA_GENRES.map(async ([name, words]) => {
+    const ids = [];
+    for (const w of words) {
+      try {
+        const d = await T.tmdb('/search/keyword', { query: w });
+        const hit = (d.results || []).find((k) => k.name.toLowerCase() === w.toLowerCase());
+        if (hit && !ids.includes(hit.id)) ids.push(hit.id);
+      } catch { failed = true; }
+    }
+    return ids.length ? { name, movie: [], tv: [], kw: ids.join('|'), extra: true } : null;
+  }));
+  return { list: out.filter(Boolean), failed };
+}
 async function loadGenres() {
   const lang = store.getSettings().language;
-  if (genreCat?.list?.length && genreCat.lang === lang) return genreCat;
+  if (genreCat?.list?.length && genreCat.lang === lang && (genreCat.v === GENRE_VER || Date.now() < genreRetryAt)) return genreCat;
   const [m, t] = await Promise.all([T.tmdb('/genre/movie/list'), T.tmdb('/genre/tv/list')]);
   const alias = { 'Science Fiction': 'Sci-Fi' };
   const tv = t.genres || [];
@@ -554,7 +580,12 @@ async function loadGenres() {
   }
   for (const g of tv) if (!usedTv.has(g.id)) list.push({ name: g.name, movie: [], tv: [g.id] });
   list.sort((a, b) => a.name.localeCompare(b.name));
-  genreCat = { lang, list };
+  // Keyword genres go after TMDB's own. If any lookup failed (offline), try again in a while.
+  const ex = await extraGenres();
+  ex.list.sort((a, b) => a.name.localeCompare(b.name));
+  list.push(...ex.list);
+  if (ex.failed) genreRetryAt = Date.now() + 10 * 60 * 1000;
+  genreCat = { lang, list, v: ex.failed ? 0 : GENRE_VER };
   try { localStorage.setItem(GENRE_KEY, JSON.stringify(genreCat)); } catch { /* ignore */ }
   return genreCat;
 }
@@ -562,8 +593,11 @@ const genreByName = (n) => genreCat?.list.find((g) => g.name === n) || null;
 const myGenres = () => (store.getSettings().genres || []).map(genreByName).filter(Boolean);
 // Genre ids for a title: from TMDB results directly, or cached details for library titles.
 const genreIdsOf = (t) => (t.genres?.length ? t.genres : t.type === 'tv' ? store.getShowInfo(t.id)?.genres : movieInfo()[t.id]?.g) || null;
-const inGenre = (t, g) => { const ids = genreIdsOf(t); return !!ids && ids.some((i) => (g[t.type] || []).includes(i)); };
-const inAnyGenre = (t, gs) => gs.some((g) => inGenre(t, g));
+// Keyword genres can't be checked from a title's genre ids; titles fetched for a keyword carry kwHit instead.
+const kwMatch = (t, g) => !!(g.kw && t.kwHit) && t.kwHit.split('|').some((k) => g.kw.split('|').includes(k));
+const inGenre = (t, g) => { const ids = genreIdsOf(t); return (!!ids && ids.some((i) => (g[t.type] || []).includes(i))) || kwMatch(t, g); };
+const stdGenres = () => (genreCat?.list || []).filter((g) => !g.extra);
+const extraGenreList = () => (genreCat?.list || []).filter((g) => g.extra);
 // Up to two genre names for a card, in TMDB's order ("Drama · Comedy").
 function genreTxt(t) {
   const ids = genreIdsOf(t);
@@ -579,7 +613,7 @@ function genreTxt(t) {
 }
 // Animation is left out of Overview and Discover unless you picked it under Me or chose it as the genre.
 const ANIMATION = 16; // same id for movies and shows on TMDB
-const animOk = (genre) => (genre?.names || [genre?.name]).includes('Animation') || (store.getSettings().genres || []).includes('Animation');
+const animOk = (genre) => (genre?.names || [genre?.name]).some((n) => n === 'Animation' || n === 'Anime') || (store.getSettings().genres || []).includes('Animation');
 const noAnim = (items, genre = null) => (animOk(genre) ? items : items.filter((t) => !(genreIdsOf(t) || []).includes(ANIMATION)));
 const genreLine = (t) => { const g = genreTxt(t); return g ? `<span class="gen">${esc(g)}</span>` : ''; };
 // Genre chips that allow several at once (a title matches if it's in any of them). An empty value clears them.
@@ -680,11 +714,12 @@ async function renderLibrary(r) {
   }
   const mineKeys = new Set(mine.map((m) => m.key));
   const inSvc = (i) => (svc === NONE_SVC ? !whereOf(i).some((k) => mineKeys.has(k)) : whereOf(i).includes(svc));
-  // Genre filter: only offered once you've picked genres under Me.
-  const gs = myGenres();
+  // Genre filter: the genres that titles in your library are in (your Me picks only add Discover rows).
+  if (store.listItems().some((i) => i.type === 'movie')) fetchMovieInfo();
+  const libItems = store.listItems();
+  const gs = stdGenres().filter((g) => libState.genres.includes(g.name) || libItems.some((i) => inGenre(i, g)));
   libState.genres = libState.genres.filter((n) => gs.some((g) => g.name === n));
   const libGenre = comboGenre(libState.genres.map(genreByName).filter(Boolean));
-  if (gs.length || libGenre) fetchMovieInfo();
   const top = svc
     ? `<button class="icon-btn" data-a="back">‹ Services</button><h2>${svcInfo.logo ? `<img class="h-logo" src="${esc(T.img(svcInfo.logo, 'w92'))}" alt="">` : ''}${esc(svcInfo.name)}</h2>`
     : listName
@@ -740,7 +775,7 @@ Object.assign(actions, {
   'disc-svc': (el) => { discSvc = Number(el.dataset.v) || 0; redraw(); },
   'disc-type': (el) => { discType = el.dataset.v; redraw(); },
   'disc-genre': (el) => { discGenres = toggleGenre(discGenres, el.dataset.v); redraw(); },
-  'refresh-discover': () => { T.clearMemo(); redraw(); },
+  'refresh-discover': () => { T.clearMemo(); randomSalt++; redraw(); },
 });
 
 function sugCard(t) {
@@ -770,8 +805,8 @@ async function renderDiscover() {
   if (!store.getSettings().tmdbKey) return { top, body: head + errorBox(new T.MissingKeyError()) };
 
   try { await loadGenres(); } catch { /* offline: no genre chips */ }
-  // Genre chips: the genres you picked under Me, or every genre if you haven't picked any.
-  const chipGenres = myGenres().length ? myGenres() : (genreCat?.list || []);
+  // Genre chips: every genre, TMDB's own first, then the extra ones. Only these filter Discover.
+  const chipGenres = genreCat?.list || [];
   discGenres = discGenres.filter((n) => chipGenres.some((g) => g.name === n));
   const genre = comboGenre(discGenres.map(genreByName).filter(Boolean));
   const genreChips = chipGenres.length ? genreChipsHtml(chipGenres, discGenres, 'disc-genre') : '';
@@ -795,10 +830,12 @@ async function renderDiscover() {
       const ids = new Set(mine.map((p) => p.id));
       services.push(...T.matchKnown(await T.providerList()).map((k) => k.provider).filter((p) => p && !ids.has(p.id)));
     } catch { /* offline */ }
-    rows = ['trending', 'popular-movie', 'popular-tv', 'upcoming-movie', 'onair-tv', 'new-tv', ...services.map((p) => `provider-${p.id}`)]
+    rows = ['suggest', 'trending', 'random', 'popular-movie', 'popular-tv', 'upcoming-movie', 'onair-tv', 'new-tv', ...services.map((p) => `provider-${p.id}`)]
       .map((key) => ({ key, ...rowSpec(key, services) }))
       .filter((r) => !r.type || discType === 'all' || r.type === discType)
       .map((r) => ({ ...r, genre, title: genre && !r.provider ? `${r.title} · ${genre.name}` : r.title }));
+    // One extra row for each genre picked under Me (hidden while genre chips here filter the page).
+    if (!genre) rows.splice(rows.findIndex((r) => r.key === 'random') + 1, 0, ...myGenres().map((g) => ({ key: 'genre-pop', title: g.name, genre: g, custom: true })));
     rows.unshift({ rank: true, title: genre ? `Top 50 · ${genre.name}` : 'Top 50', genre });
   }
   const body = `${head}${svcPick}${genreChips}<div id="results"></div><div id="rows">${rowsHtml(rows, discType)}</div>`;
@@ -818,7 +855,8 @@ async function renderDiscover() {
         rowsEl.hidden = true;
         out.innerHTML = '<p class="loading">Searching…</p>';
         try {
-          const res = byType(await T.search(term.trim())).filter((t) => !genre || inGenre(t, genre));
+          // Search results can't be matched to keyword genres, so those don't narrow a search.
+          const res = byType(await T.search(term.trim())).filter((t) => !genre || genre.kw || inGenre(t, genre));
           if (my !== seq) return;
           out.innerHTML = res.length ? `<div class="section-h">Results</div>${res.map(resultRow).join('')}` : `<div class="empty-note">No results for “${esc(term)}”.</div>`;
           fillRunStatus(out);
@@ -844,6 +882,9 @@ function rowSpec(key, services = []) {
     'onair-tv': { title: 'New episodes this week', type: 'tv', path: () => '/tv/on_the_air' },
     'new-tv': { title: 'New shows', type: 'tv', path: () => '/discover/tv', params: () => ({ 'first_air_date.gte': isoDay(-90), 'first_air_date.lte': isoDay(), sort_by: 'popularity.desc', watch_region: region(), with_watch_monetization_types: 'flatrate|free|ads' }) },
     'for-you': { title: 'Suggested for you', type: 'tv' },
+    suggest: { title: 'Suggestions for you', fresh: true },
+    random: { title: 'Random picks', fresh: true },
+    'genre-pop': { title: 'Popular' },
   };
   if (specs[key]) return specs[key];
   const m = key.match(/^provider-(\d+)$/);
@@ -904,20 +945,19 @@ function wireRows(rows, type) {
 // The best-rated titles, highest first: movies and shows merged, following the type, genre and service filters.
 async function topList(n, type = 'all', genre = null, provider = '') {
   const region = store.getSettings().region;
-  const types = (type === 'all' ? ['movie', 'tv'] : [type]).filter((t) => !genre || (genre[t] || []).length);
+  const types = (type === 'all' ? ['movie', 'tv'] : [type]).filter((t) => genreQueries(genre, t).length);
   const lists = await Promise.all(types.map(async (t) => {
     const out = [];
-    const minVotes = provider || genre ? (t === 'movie' ? 800 : 250) : (t === 'movie' ? 2000 : 600);
+    const minVotes = genre?.kw ? (t === 'movie' ? 300 : 100) : provider || genre ? (t === 'movie' ? 800 : 250) : (t === 'movie' ? 2000 : 600);
     for (let page = 1; out.length < n && page <= Math.ceil(n / 20); page++) {
-      const d = await T.tmdb(`/discover/${t}`, {
-        sort_by: 'vote_average.desc', 'vote_count.gte': minVotes, with_genres: genre ? (genre[t] || []).join('|') : '',
+      const { lists: ls, more } = await discoverMerged(t, {
+        sort_by: 'vote_average.desc', 'vote_count.gte': minVotes,
         // Talk, news and soap shows rank oddly on votes alone.
         without_genres: [t === 'tv' ? '10767,10763,10766' : '', animOk(genre) ? '' : ANIMATION].filter(Boolean).join(','),
         ...(provider ? { with_watch_providers: provider, watch_region: region, with_watch_monetization_types: 'flatrate|free|ads' } : {}),
-        page,
-      });
-      out.push(...(d.results || []).map((r) => T.norm(r, t)));
-      if (page >= (d.total_pages || 1)) break;
+      }, genre, page);
+      out.push(...ls.flat());
+      if (!more) break;
     }
     return out;
   }));
@@ -953,7 +993,7 @@ async function renderTop(r) {
 }
 
 // Several genres as one ("any of these").
-const comboGenre = (gs) => (!gs.length ? null : gs.length === 1 ? gs[0] : { name: gs.map((g) => g.name).join(', '), names: gs.map((g) => g.name), movie: [...new Set(gs.flatMap((g) => g.movie || []))], tv: [...new Set(gs.flatMap((g) => g.tv || []))] });
+const comboGenre = (gs) => (!gs.length ? null : gs.length === 1 ? gs[0] : { name: gs.map((g) => g.name).join(', '), names: gs.map((g) => g.name), movie: [...new Set(gs.flatMap((g) => g.movie || []))], tv: [...new Set(gs.flatMap((g) => g.tv || []))], kw: [...new Set(gs.flatMap((g) => (g.kw ? g.kw.split('|') : [])))].join('|') });
 const genreFromQuery = (v) => { const gs = String(v || '').split(/,\s*/).map(genreByName).filter(Boolean); return gs.length ? comboGenre(gs) : null; };
 // The genres your library leans toward most.
 function libraryGenres(n = 3) {
@@ -990,29 +1030,32 @@ async function loadRow(key, page = 1, type = 'all', genre = null, filters = {}) 
 async function loadRowRaw(key, page = 1, type = 'all', genre = null, filters = {}) {
   const spec = rowSpec(key, T.cachedProviders());
   if (!spec) throw new Error('That list is not available.');
-  const gIds = (t) => (genre ? (genre[t] || []).join('|') : '');
-  if (key === 'for-you') { const r = await suggestions(page); return genre ? { ...r, items: r.items.filter((t) => inGenre(t, genre)) } : r; }
-  // Popular rows in a genre come from TMDB's discover search, which can filter by genre.
-  if (genre && (key === 'popular-movie' || key === 'popular-tv')) {
-    const t = spec.type;
-    if (!gIds(t)) return { items: [], more: false };
-    const d = await T.tmdb(`/discover/${t}`, { with_genres: gIds(t), sort_by: 'popularity.desc', 'vote_count.gte': 50, page });
-    return { items: (d.results || []).map((r) => T.norm(r, t)), more: page < Math.min(d.total_pages || 1, 500) };
-  }
-  if (spec.provider) {
-    const region = store.getSettings().region;
-    const types = (type === 'all' ? ['tv', 'movie'] : [type]).filter((t) => !genre || gIds(t));
+  const region = store.getSettings().region;
+  const typesFor = (t0) => (t0 ? [t0] : type === 'all' ? ['tv', 'movie'] : [type]).filter((t) => genreQueries(genre, t).length);
+  // Movies and shows (and each part of a genre filter) fetched side by side, then mixed.
+  const fromDiscover = async (types, params) => {
     if (!types.length) return { items: [], more: false };
-    const res = await Promise.all(types.map((t) => T.tmdb(`/discover/${t}`, { with_watch_providers: spec.provider, watch_region: region, with_watch_monetization_types: 'flatrate|free|ads', sort_by: 'popularity.desc', with_genres: gIds(t), ...filters, page })
-      .then((d) => ({ t, d }))));
-    const lists = res.map(({ t, d }) => (d.results || []).map((r) => T.norm(r, t)));
-    const items = [];
-    for (let i = 0; i < Math.max(...lists.map((l) => l.length)); i++) for (const l of lists) if (l[i]) items.push(l[i]);
-    return { items, more: res.some(({ d }) => page < Math.min(d.total_pages || 1, 500)) };
+    const res = await Promise.all(types.map((t) => discoverMerged(t, typeof params === 'function' ? params(t) : params, genre, page)));
+    return { items: interleave(res.flatMap((r) => r.lists)), more: res.some((r) => r.more) };
+  };
+  if (key === 'for-you') { const r = await suggestions(page); return genre ? { ...r, items: r.items.filter((t) => inGenre(t, genre)) } : r; }
+  if (key === 'genre-pop') return genre ? fromDiscover(typesFor(), { sort_by: 'popularity.desc', 'vote_count.gte': 50 }) : { items: [], more: false };
+  if (key === 'suggest') {
+    if (genre?.kw) return loadRowRaw('genre-pop', page, type, genre, filters);
+    const r = await suggestionsAll(page, type);
+    return genre ? { ...r, items: r.items.filter((t) => inGenre(t, genre)) } : r;
   }
-  if (genre && spec.type && !gIds(spec.type)) return { items: [], more: false };
-  const extra = genre && key === 'new-tv' ? { with_genres: gIds('tv') } : {};
-  const d = await T.tmdb(spec.path(type), { ...(spec.params?.() || {}), ...extra, page });
+  if (key === 'random') return randomPicks(page, typesFor(), genre);
+  // Popular rows in a genre come from TMDB's discover search, which can filter by genre.
+  if (genre && (key === 'popular-movie' || key === 'popular-tv')) return fromDiscover(typesFor(spec.type), { sort_by: 'popularity.desc', 'vote_count.gte': 50 });
+  if (spec.provider) return fromDiscover(typesFor(), { with_watch_providers: spec.provider, watch_region: region, with_watch_monetization_types: 'flatrate|free|ads', sort_by: 'popularity.desc', ...filters });
+  if (genre && key === 'new-tv') return fromDiscover(typesFor('tv'), spec.params());
+  // Keyword genres can't be checked on these lists, so they come from discover searches that match them instead.
+  if (genre?.kw && key === 'trending') return fromDiscover(typesFor(), { sort_by: 'popularity.desc', 'vote_count.gte': 20 });
+  if (genre?.kw && key === 'upcoming-movie') return fromDiscover(typesFor('movie'), { 'primary_release_date.gte': isoDay(), 'primary_release_date.lte': isoDay(120), region, with_release_type: '2|3', sort_by: 'popularity.desc' });
+  if (genre?.kw && key === 'onair-tv') return fromDiscover(typesFor('tv'), { 'air_date.gte': isoDay(), 'air_date.lte': isoDay(7), sort_by: 'popularity.desc' });
+  if (genre && spec.type && !genreQueries(genre, spec.type).length) return { items: [], more: false };
+  const d = await T.tmdb(spec.path(type), { ...(spec.params?.() || {}), page });
   let items = (d.results || []).filter((r) => !r.media_type || r.media_type === 'movie' || r.media_type === 'tv').map((r) => T.norm(r, spec.type));
   if (spec.keep) items = items.filter(spec.keep);
   if (genre) items = items.filter((t) => inGenre(t, genre));
@@ -1031,6 +1074,68 @@ async function suggestions(page = 1) {
   return { items: [...out.values()], more: res.some((d) => page < Math.min(d.total_pages || 1, 20)) };
 }
 const notInLibrary = (items) => items.filter((t) => !store.getItem(t.type, t.id));
+
+// The discover filters for a genre and a type. A genre made of TMDB genres and keywords needs two searches,
+// because TMDB can only match genres and keywords together, not either one. No entries: the genre has nothing of that type.
+function genreQueries(genre, t) {
+  if (!genre) return [{}];
+  const q = [];
+  const ids = (genre[t] || []).join('|');
+  if (ids) q.push({ with_genres: ids });
+  if (genre.kw) q.push({ with_keywords: genre.kw });
+  return q;
+}
+// One page of a discover search for each part of the genre. Returns { lists, more, pages }.
+async function discoverMerged(t, params, genre, page = 1) {
+  const qs = genreQueries(genre, t);
+  const res = await Promise.all(qs.map((g) => T.tmdb(`/discover/${t}`, { ...params, ...g, page })));
+  const lists = res.map((d, i) => (d.results || []).map((r) => { const x = T.norm(r, t); if (qs[i].with_keywords) x.kwHit = qs[i].with_keywords; return x; }));
+  const pages = Math.max(0, ...res.map((d) => Math.min(d.total_pages || 1, 500)));
+  return { lists, more: page < pages, pages };
+}
+// Take one from each list in turn, skipping repeats.
+function interleave(lists) {
+  const seen = new Set(), out = [];
+  const n = Math.max(0, ...lists.map((l) => l.length));
+  for (let i = 0; i < n; i++) for (const l of lists) { const x = l[i]; if (x && !seen.has(`${x.type}:${x.id}`)) { seen.add(`${x.type}:${x.id}`); out.push(x); } }
+  return out;
+}
+
+// Movies and shows like the ones you rated well, are watching or finished, that aren't in your library yet.
+async function suggestionsAll(page = 1, type = 'all') {
+  const types = type === 'all' ? ['movie', 'tv'] : [type];
+  const score = (i) => (i.rating || 0) * 2 + (i.status === 'watching' ? 3 : i.status === 'watched' ? 2 : 0);
+  const seeds = store.listItems().filter((i) => types.includes(i.type) && !(i.rating && i.rating < 3) && (i.rating || i.status !== 'watchlist'))
+    .sort((a, b) => score(b) - score(a) || b.updatedAt - a.updatedAt)
+    .slice(0, 10);
+  if (!seeds.length) return loadRowRaw('trending', page, type);
+  const res = await Promise.all(seeds.map((it) => T.tmdb(`/${it.type}/${it.id}/recommendations`, { page }).catch(() => ({ results: [] }))));
+  const lists = res.map((d, i) => (d.results || []).map((r) => T.norm(r, seeds[i].type)));
+  return { items: notInLibrary(interleave(lists)), more: res.some((d) => page < Math.min(d.total_pages || 1, 5)) };
+}
+
+// Random picks: well-liked movies and shows from random spots in TMDB's catalog. They change every few hours, and on ↻ Refresh.
+const RANDOM_HOURS = 3;
+let randomSalt = 0;
+const randomSeed = () => Math.floor(Date.now() / (RANDOM_HOURS * 3600e3)) * 101 + randomSalt * 7919;
+function seededRand(seed) {
+  let a = seed >>> 0;
+  return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+async function randomPicks(page, types, genre = null) {
+  if (!types.length) return { items: [], more: false };
+  const lists = await Promise.all(types.map(async (t) => {
+    const rnd = seededRand(randomSeed() + page * 131 + (t === 'tv' ? 17 : 0));
+    const base = { sort_by: 'popularity.desc', 'vote_count.gte': t === 'movie' ? 300 : 100, 'vote_average.gte': 6.5, without_genres: t === 'tv' ? '10767,10763,10766' : '' };
+    const first = await discoverMerged(t, base, genre, 1);
+    const p = 1 + Math.floor(rnd() * Math.min(first.pages || 1, 100));
+    const { lists: ls } = p === 1 ? first : await discoverMerged(t, base, genre, p);
+    const items = ls.flat();
+    for (let i = items.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [items[i], items[j]] = [items[j], items[i]]; }
+    return items;
+  }));
+  return { items: notInLibrary(interleave(lists)), more: page < 10 };
+}
 
 // "See all" for one row: as many titles as TMDB has, loaded a page at a time as you scroll.
 async function renderBrowse(r) {
@@ -1814,6 +1919,7 @@ async function renderPickServices() {
   };
 }
 
+const meGenreChip = (g) => `<button class="chip" data-a="genre-toggle" data-v="${esc(g.name)}" aria-pressed="${(store.getSettings().genres || []).includes(g.name)}">${esc(g.name)}</button>`;
 async function renderMe() {
   try { await loadGenres(); } catch { /* offline */ }
   const s = store.getSettings();
@@ -1842,8 +1948,8 @@ async function renderMe() {
       <div class="name-edit"><input id="tmdbKey" type="password" value="${esc(s.tmdbKey)}" style="width:100%"><button class="text-btn" id="save-tmdb">Save</button></div></div>`}
 
     <div class="card"><h3>Genres you like</h3>
-      <p class="author" style="margin:0 0 8px">Discover shows these as quick filters, Overview leans toward them, and your Library can filter by them.</p>
-      ${genreCat?.list?.length ? `<div class="chips">${genreCat.list.map((g) => `<button class="chip" data-a="genre-toggle" data-v="${esc(g.name)}" aria-pressed="${(s.genres || []).includes(g.name)}">${esc(g.name)}</button>`).join('')}</div>` : '<p class="author" style="margin:0">Genres load when you\'re online.</p>'}</div>
+      <p class="author" style="margin:0 0 8px">Each genre you pick adds its own row on Discover. Nothing else is filtered or hidden.</p>
+      ${genreCat?.list?.length ? `<div class="chips">${stdGenres().map(meGenreChip).join('')}</div>${extraGenreList().length ? `<p class="author" style="margin:12px 0 6px"><b>More genres</b></p><div class="chips">${extraGenreList().map(meGenreChip).join('')}</div>` : ''}` : '<p class="author" style="margin:0">Genres load when you\'re online.</p>'}</div>
 
     ${backupCard(s, st)}
 
