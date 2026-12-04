@@ -473,3 +473,4 @@ section[data-home-row] .section-h{margin-top:18px}
 .bs-tag{font-size:11px;font-weight:600;color:var(--accent);background:var(--accent-soft);border-radius:999px;padding:2px 8px}
 .bs-err{color:var(--red)}
 .btn-pair .ghost-btn:disabled{opacity:.45;cursor:default}
+.home-type{margin:14px 0 4px}
