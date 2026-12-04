@@ -7,7 +7,7 @@ import * as sync from './sync.js';
 import { makeLocalFolder } from './localfolder.js';
 import { readZip, parseTrakt, summarize } from './trakt.js';
 
-const APP_VERSION = '0.9.14';
+const APP_VERSION = '0.9.15';
 const $id = (id) => document.getElementById(id);
 const topEl = $id('top');
 const bodyEl = $id('body');
@@ -226,17 +226,67 @@ function renderNav() {
   if ('setAppBadge' in navigator) (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {});
 }
 
+// ---------- Coming back to the same spot ----------
+// Each history entry gets a key. Leaving a screen saves its scroll position (and the sideways rows) under that
+// key, so pressing Back puts you exactly where you were, even in lists that load as you scroll.
 const scrollOf = {};
 let lastHash = null;
+let curKey = null;
+const SPOT_KEY = 'wt.spots';
+const spots = (() => { try { return JSON.parse(sessionStorage.getItem(SPOT_KEY) || '{}'); } catch { return {}; } })();
+const SIDEWAYS = '.shelf-scroll, .genre-chips, .svc-pick, .shelf-tabs, .cast';
+function saveSpot() {
+  if (!curKey) return;
+  spots[curKey] = { y: bodyEl.scrollTop, x: [...bodyEl.querySelectorAll(SIDEWAYS)].map((el) => el.scrollLeft), at: Date.now() };
+  const keys = Object.keys(spots);
+  if (keys.length > 60) keys.sort((a, b) => spots[a].at - spots[b].at).slice(0, keys.length - 60).forEach((k) => delete spots[k]);
+  try { sessionStorage.setItem(SPOT_KEY, JSON.stringify(spots)); } catch { /* ignore */ }
+}
+// While a screen is still loading its rows, keep putting the scroll back until it fits (or you start scrolling).
+let restoring = null;
+const restoreTargetY = () => restoring?.y || 0;
+function stopRestore() { if (!restoring) return; restoring.mo.disconnect(); clearTimeout(restoring.timer); clearTimeout(restoring.quiet); restoring = null; }
+function restoreSpot(spot) {
+  stopRestore();
+  const xDone = [];
+  const apply = () => {
+    if (!restoring) return;
+    if (Math.abs(bodyEl.scrollTop - spot.y) > 2) bodyEl.scrollTop = spot.y;
+    const els = bodyEl.querySelectorAll(SIDEWAYS);
+    (spot.x || []).forEach((x, i) => {
+      const el = els[i];
+      if (!x || xDone[i] || !el) return;
+      el.scrollLeft = x;
+      if (Math.abs(el.scrollLeft - x) < 2) xDone[i] = true;
+    });
+    // Rows above can still change size as they load, so hold the spot until the screen settles.
+    clearTimeout(restoring.quiet);
+    restoring.quiet = setTimeout(stopRestore, 1200);
+  };
+  const mo = new MutationObserver(() => requestAnimationFrame(apply));
+  restoring = { y: spot.y, mo, timer: setTimeout(stopRestore, 8000) };
+  mo.observe(bodyEl, { childList: true, subtree: true });
+  apply();
+}
+for (const ev of ['touchstart', 'wheel', 'pointerdown', 'keydown']) bodyEl.addEventListener(ev, stopRestore, { passive: true });
+
 async function route() {
-  if (lastHash !== null) scrollOf[lastHash] = bodyEl.scrollTop;
+  if (lastHash !== null) { scrollOf[lastHash] = bodyEl.scrollTop; saveSpot(); }
+  stopRestore();
   lastHash = location.hash;
+  // A history entry we've been on before means you came back to it (Back or Forward).
+  const back = history.state?.wtKey && spots[history.state.wtKey];
+  if (!history.state?.wtKey) history.replaceState({ ...(history.state || {}), wtKey: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}` }, '');
+  curKey = history.state.wtKey;
   current = parseHash();
   if (current.name in TAB_OF) { if (TAB_OF[current.name]) activeTab = TAB_OF[current.name]; } else activeTab = current.name;
   renderNav();
   await draw();
-  bodyEl.scrollTop = ['title', 'season', 'browse'].includes(current.name) ? 0 : (scrollOf[location.hash] || 0);
+  if (back) restoreSpot(back);
+  else bodyEl.scrollTop = ['title', 'season', 'browse'].includes(current.name) ? 0 : (scrollOf[location.hash] || 0);
 }
+// Save the spot when the app is closed or reloaded too.
+window.addEventListener('pagehide', saveSpot);
 let drawSeq = 0;
 async function draw() {
   const my = ++drawSeq;
@@ -255,10 +305,10 @@ async function draw() {
 }
 // Redraw in place (after a change) without losing the scroll position.
 async function redraw() {
-  const y = bodyEl.scrollTop;
+  const spot = { y: bodyEl.scrollTop, x: [...bodyEl.querySelectorAll(SIDEWAYS)].map((el) => el.scrollLeft) };
   renderNav();
   await draw();
-  bodyEl.scrollTop = y;
+  restoreSpot(spot);
 }
 window.addEventListener('hashchange', route);
 
@@ -529,9 +579,15 @@ function genreTxt(t) {
 }
 // Animation is left out of Overview and Discover unless you picked it under Me or chose it as the genre.
 const ANIMATION = 16; // same id for movies and shows on TMDB
-const animOk = (genre) => genre?.name === 'Animation' || (store.getSettings().genres || []).includes('Animation');
+const animOk = (genre) => (genre?.names || [genre?.name]).includes('Animation') || (store.getSettings().genres || []).includes('Animation');
 const noAnim = (items, genre = null) => (animOk(genre) ? items : items.filter((t) => !(genreIdsOf(t) || []).includes(ANIMATION)));
 const genreLine = (t) => { const g = genreTxt(t); return g ? `<span class="gen">${esc(g)}</span>` : ''; };
+// Genre chips that allow several at once (a title matches if it's in any of them). An empty value clears them.
+const toggleGenre = (cur, name) => (!name ? [] : cur.includes(name) ? cur.filter((n) => n !== name) : [...cur, name]);
+function genreChipsHtml(list, picked, action) {
+  const n = picked.length;
+  return `<div class="chips genre-chips" role="group" aria-label="Genres (pick one or more)"><button class="chip" data-a="${action}" data-v="" aria-pressed="${!n}">${n ? `Clear ${n} genre${n > 1 ? 's' : ''} ✕` : 'All genres'}</button>${list.map((g) => { const on = picked.includes(g.name); return `<button class="chip${on ? ' on' : ''}" data-a="${action}" data-v="${esc(g.name)}" aria-pressed="${on}">${on ? '✓ ' : ''}${esc(g.name)}</button>`; }).join('')}</div>`;
+}
 
 // Slowly scroll a row sideways on its own, looping. Pauses while you touch it.
 function autoScroll(el) {
@@ -563,9 +619,14 @@ function autoScroll(el) {
 const libState = (() => { const d = { shelf: 'all', type: 'all', sort: 'recent', view: 'list', list: '' }; try { return { ...d, ...JSON.parse(localStorage.getItem('wt.libView') || '{}') }; } catch { return d; } })();
 // Library opens on Shows each time the app starts; the other choices stay one tap away.
 libState.type = 'tv';
+// Older versions kept one genre as a string.
+if (!Array.isArray(libState.genres)) libState.genres = libState.genre ? [libState.genre] : [];
+delete libState.genre;
 const saveLib = () => { try { localStorage.setItem('wt.libView', JSON.stringify(libState)); } catch { /* ignore */ } };
 Object.assign(actions, {
   shelf: (el) => { libState.shelf = el.dataset.v; saveLib(); redraw(); },
+  // Genre chips: tap several to see titles in any of them; "All genres" clears them.
+  'lib-genre': (el) => { libState.genres = toggleGenre(libState.genres, el.dataset.v); saveLib(); redraw(); },
   'lib-type': (el) => { libState.type = el.dataset.v; saveLib(); redraw(); },
   'lib-view': (el) => { libState.view = el.dataset.v; saveLib(); redraw(); },
 });
@@ -621,8 +682,8 @@ async function renderLibrary(r) {
   const inSvc = (i) => (svc === NONE_SVC ? !whereOf(i).some((k) => mineKeys.has(k)) : whereOf(i).includes(svc));
   // Genre filter: only offered once you've picked genres under Me.
   const gs = myGenres();
-  if (libState.genre && !gs.some((g) => g.name === libState.genre)) libState.genre = '';
-  const libGenre = genreByName(libState.genre);
+  libState.genres = libState.genres.filter((n) => gs.some((g) => g.name === n));
+  const libGenre = comboGenre(libState.genres.map(genreByName).filter(Boolean));
   if (gs.length || libGenre) fetchMovieInfo();
   const top = svc
     ? `<button class="icon-btn" data-a="back">‹ Services</button><h2>${svcInfo.logo ? `<img class="h-logo" src="${esc(T.img(svcInfo.logo, 'w92'))}" alt="">` : ''}${esc(svcInfo.name)}</h2>`
@@ -645,10 +706,10 @@ async function renderLibrary(r) {
     <div class="toolbar">
       <div class="seg" role="group" aria-label="Type">${[['all', 'All'], ['movie', 'Movies'], ['tv', 'Shows']].map(([k, l]) => `<button data-a="lib-type" data-v="${k}" aria-pressed="${libState.type === k}">${l}</button>`).join('')}</div>
       <span class="grow"></span>
-      ${gs.length ? `<select id="lib-genre" aria-label="Genre"><option value="">All genres</option>${gs.map((g) => `<option ${libState.genre === g.name ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>` : ''}
       <select id="lib-sort" aria-label="Sort">${[['recent', 'Recent'], ['title', 'Title'], ['rating', 'Rating'], ['year', 'Year']].map(([k, l]) => `<option value="${k}" ${libState.sort === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
       <div class="seg" role="group" aria-label="View"><button data-a="lib-view" data-v="list" aria-pressed="${libState.view === 'list'}" aria-label="List">☰</button><button data-a="lib-view" data-v="grid" aria-pressed="${libState.view === 'grid'}" aria-label="Grid">▦</button></div>
-    </div>`;
+    </div>
+    ${gs.length ? genreChipsHtml(gs, libState.genres, 'lib-genre') : ''}`;
 
   if (!list.length) {
     body += svc
@@ -667,18 +728,18 @@ async function renderLibrary(r) {
     body += list.map(libRow).join('');
   }
   if (svcRows.length) body += `<div class="svc-explore"><h3>More on ${esc(svcInfo.name)}</h3><p class="author">${libState.type === 'tv' ? 'Shows' : libState.type === 'movie' ? 'Movies' : 'Movies and shows'} you don't have yet.</p>${rowsHtml(svcRows, libState.type)}</div>`;
-  return { top, body, after: () => { if (svcRows.length) wireRows(svcRows, libState.type); $('#lib-sort')?.addEventListener('change', (e) => { libState.sort = e.target.value; saveLib(); redraw(); }); $('#lib-genre')?.addEventListener('change', (e) => { libState.genre = e.target.value; saveLib(); redraw(); }); } };
+  return { top, body, after: () => { if (svcRows.length) wireRows(svcRows, libState.type); $('#lib-sort')?.addEventListener('change', (e) => { libState.sort = e.target.value; saveLib(); redraw(); }); } };
 }
 
 // ---------- Discover ----------
 let discType = 'all';
 let discQuery = '';
-let discGenre = '';
+let discGenres = [];
 let discSvc = 0;
 Object.assign(actions, {
   'disc-svc': (el) => { discSvc = Number(el.dataset.v) || 0; redraw(); },
   'disc-type': (el) => { discType = el.dataset.v; redraw(); },
-  'disc-genre': (el) => { discGenre = el.dataset.v; redraw(); },
+  'disc-genre': (el) => { discGenres = toggleGenre(discGenres, el.dataset.v); redraw(); },
   'refresh-discover': () => { T.clearMemo(); redraw(); },
 });
 
@@ -711,9 +772,9 @@ async function renderDiscover() {
   try { await loadGenres(); } catch { /* offline: no genre chips */ }
   // Genre chips: the genres you picked under Me, or every genre if you haven't picked any.
   const chipGenres = myGenres().length ? myGenres() : (genreCat?.list || []);
-  const genre = genreByName(discGenre);
-  if (discGenre && !genre) discGenre = '';
-  const genreChips = chipGenres.length ? `<div class="chips genre-chips" role="group" aria-label="Genre"><button class="chip" data-a="disc-genre" data-v="" aria-pressed="${!discGenre}">All genres</button>${chipGenres.map((g) => `<button class="chip" data-a="disc-genre" data-v="${esc(g.name)}" aria-pressed="${discGenre === g.name}">${esc(g.name)}</button>`).join('')}</div>` : '';
+  discGenres = discGenres.filter((n) => chipGenres.some((g) => g.name === n));
+  const genre = comboGenre(discGenres.map(genreByName).filter(Boolean));
+  const genreChips = chipGenres.length ? genreChipsHtml(chipGenres, discGenres, 'disc-genre') : '';
 
   // Your services as cards: tap one to explore just that service.
   let mine = [];
@@ -892,7 +953,7 @@ async function renderTop(r) {
 }
 
 // Several genres as one ("any of these").
-const comboGenre = (gs) => (gs.length === 1 ? gs[0] : { name: gs.map((g) => g.name).join(', '), movie: [...new Set(gs.flatMap((g) => g.movie))], tv: [...new Set(gs.flatMap((g) => g.tv))] });
+const comboGenre = (gs) => (!gs.length ? null : gs.length === 1 ? gs[0] : { name: gs.map((g) => g.name).join(', '), names: gs.map((g) => g.name), movie: [...new Set(gs.flatMap((g) => g.movie || []))], tv: [...new Set(gs.flatMap((g) => g.tv || []))] });
 const genreFromQuery = (v) => { const gs = String(v || '').split(/,\s*/).map(genreByName).filter(Boolean); return gs.length ? comboGenre(gs) : null; };
 // The genres your library leans toward most.
 function libraryGenres(n = 3) {
@@ -1014,7 +1075,8 @@ async function renderBrowse(r) {
         } catch (e) { more.outerHTML = errorBox(e); done = true; }
         busy = false;
         // Keep going until the screen is full.
-        if (!done && more.isConnected && more.getBoundingClientRect().top < bodyEl.clientHeight + 800) next();
+        // Coming back with Back: keep loading pages until the spot you were at is there again.
+        if (!done && more.isConnected && more.getBoundingClientRect().top - bodyEl.getBoundingClientRect().top < Math.max(0, restoreTargetY() - bodyEl.scrollTop) + bodyEl.clientHeight + 800) next();
       };
       const io = new IntersectionObserver((ents) => { if (ents.some((e) => e.isIntersecting)) next(); }, { root: bodyEl, rootMargin: '800px 0px' });
       io.observe(more);
