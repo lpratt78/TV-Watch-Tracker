@@ -94,7 +94,8 @@ export const movieLite = (id, opts) => tmdb(`/movie/${id}`, {}, opts);
 
 // Streaming services, matched by name because TMDB provider IDs can change.
 // Each entry lists the names TMDB has used for that service. `row: true` means it
-// gets a Discover row by default; the rest are listed first in Settings.
+// gets a Discover row by default. Only these well-known services are offered in the
+// service picker (one entry per brand: no store, rental or extra free/ad variants).
 export const KNOWN_SERVICES = [
   { names: ['Netflix'], row: true },
   { names: ['Amazon Prime Video', 'Prime Video'], row: true },
@@ -125,21 +126,18 @@ export const KNOWN_SERVICES = [
   { names: ['Plex'] },
   { names: ['Kanopy'] },
   { names: ['Hoopla'] },
-  { names: ['Freevee', 'Amazon Freevee'] },
   { names: ['Fubo', 'fuboTV'] },
   { names: ['Sling TV'] },
+  { names: ['DIRECTV STREAM', 'DirecTV Stream', 'DIRECTV'] },
   { names: ['Philo'] },
   { names: ['ESPN Plus', 'ESPN+'] },
   { names: ['Crackle'] },
   { names: ['PBS'] },
   { names: ['Sundance Now'] },
-  { names: ['Hi-YAH', 'Hi-YAH!'] },
-  { names: ['Dove Channel'] },
   { names: ['Great American Pure Flix', 'Pure Flix'] },
   { names: ['Hidive'] },
-  { names: ['Shout! Factory TV'] },
-  { names: ['Fandor'] },
   { names: ['Xumo Play', 'Xumo'] },
+  { names: ['Samsung TV Plus'] },
   { names: ['Fandango at Home Free', 'Vudu Free'] },
 ];
 

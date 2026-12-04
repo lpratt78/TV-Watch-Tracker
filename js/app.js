@@ -7,7 +7,7 @@ import * as sync from './sync.js';
 import { makeLocalFolder } from './localfolder.js';
 import { readZip, parseTrakt, summarize } from './trakt.js';
 
-const APP_VERSION = '0.9.16';
+const APP_VERSION = '0.9.17';
 const $id = (id) => document.getElementById(id);
 const topEl = $id('top');
 const bodyEl = $id('body');
@@ -1874,12 +1874,15 @@ function syncLine(st) {
 
 const svcCount = (n) => (n ? `${n} selected` : 'None selected yet');
 const svcBtn = (p, on) => `<button data-a="svc" data-id="${p.id}" data-name="${esc([p.name, ...(p.names || [])].join(' ').toLowerCase())}" aria-pressed="${on}"><img src="${esc(T.img(p.logo, 'w92'))}" alt="" loading="lazy">${esc(p.name)}</button>`;
-// Every service TMDB lists for your region, popular ones first, one entry per service.
+// The well-known services TMDB lists for your region, one entry per service. Services you
+// picked before the list was trimmed stay listed (and selected) so you can still turn them off.
 async function allServices() {
   const list = await T.providerList();
   const known = T.matchKnown(list).filter((k) => k.provider);
   const knownIds = new Set(known.map((k) => k.provider.id));
-  return { list, known, ordered: [...known.map((k) => k.provider), ...list.filter((p) => !knownIds.has(p.id))] };
+  let extra = [];
+  try { extra = (await T.selectedServices()).filter((p) => !knownIds.has(p.id)); } catch { /* ignore */ }
+  return { list, known, ordered: [...known.map((k) => k.provider), ...extra] };
 }
 // Me: the services you've picked plus the popular ones, with a link to the full list.
 async function servicesHtml(s) {
