@@ -7,7 +7,7 @@ import * as sync from './sync.js';
 import { makeLocalFolder } from './localfolder.js';
 import { readZip, parseTrakt, summarize } from './trakt.js';
 
-const APP_VERSION = '0.9.18';
+const APP_VERSION = '0.9.19';
 const $id = (id) => document.getElementById(id);
 const topEl = $id('top');
 const bodyEl = $id('body');
@@ -1875,16 +1875,33 @@ function syncLine(st) {
 
 const svcCount = (n) => (n ? `${n} selected` : 'None selected yet');
 const svcBtn = (p, on) => `<button data-a="svc" data-id="${p.id}" data-name="${esc([p.name, ...(p.names || [])].join(' ').toLowerCase())}" aria-pressed="${on}"><img src="${esc(T.img(p.logo, 'w92'))}" alt="" loading="lazy">${esc(p.name)}</button>`;
-// The well-known services TMDB lists for your region, one entry per service. Services you
+// The well-known services TMDB lists for your region, plus the next most popular, one entry per brand. Services you
 // picked before the list was trimmed stay listed (and selected) so you can still turn them off.
 async function allServices() {
   const list = await T.providerList();
   const known = T.matchKnown(list).filter((k) => k.provider);
   const knownIds = new Set(known.map((k) => k.provider.id));
-  let extra = [];
-  try { extra = (await T.selectedServices()).filter((p) => !knownIds.has(p.id)); } catch { /* ignore */ }
-  return { list, known, ordered: [...known.map((k) => k.provider), ...extra] };
+  let picked = [];
+  try { picked = (await T.selectedServices()).filter((p) => !knownIds.has(p.id)); } catch { /* ignore */ }
+  // Then the most popular of the rest, one per brand: skip names that share a brand with one
+  // already listed ("Amazon MX Player" after Prime Video, "Apple TV" store after Apple TV+),
+  // and store, rental, free or kids versions.
+  const brand = (n) => (String(n).toLowerCase().replace(/^the\s+/, '').match(/[a-z0-9]+/) || [''])[0];
+  const brands = new Set(['freevee']); // Amazon's old free service, now part of Prime Video
+  known.forEach((k) => k.names.forEach((n) => brands.add(brand(n))));
+  const taken = new Set([...knownIds, ...picked.map((p) => p.id)]);
+  picked.forEach((p) => brands.add(brand(p.name)));
+  const more = [];
+  for (const p of [...list].sort((a, b) => a.priority - b.priority)) {
+    if (known.length + picked.length + more.length >= SERVICE_LIMIT) break;
+    if (taken.has(p.id) || /\b(store|rent|rental|buy|free|kids)\b/i.test(p.name)) continue;
+    const b = brand(p.name);
+    if (!b || brands.has(b)) continue;
+    brands.add(b); more.push(p);
+  }
+  return { list, known, ordered: [...known.map((k) => k.provider), ...picked, ...more] };
 }
+const SERVICE_LIMIT = 150;
 // Me: the services you've picked plus the popular ones, with a link to the full list.
 async function servicesHtml(s) {
   if (!s.tmdbKey) return '<p class="author">Add a TMDB key first.</p>';
