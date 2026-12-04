@@ -544,9 +544,10 @@ const EXTRA_GENRES = [
   ['Dark Comedy', ['dark comedy']], ['Sitcom', ['sitcom']], ['Satire', ['satire']], ['Parody', ['parody', 'spoof']], ['Mockumentary', ['mockumentary']],
   ['Stand-Up Comedy', ['stand-up comedy']], ['Musical', ['musical']], ['Coming of Age', ['coming of age']], ['High School', ['high school']],
   ['Medical', ['medical drama', 'hospital']], ['Legal', ['legal drama', 'courtroom']], ['Political', ['politics', 'political thriller']], ['Christmas', ['christmas']],
+  ['Religious', ['religion', 'christianity', 'faith', 'bible']], ['Spiritual', ['spirituality', 'spiritual']],
   ['Dinosaurs', ['dinosaur']], ['Cooking', ['cooking']], ['Miniseries', ['miniseries']], ['Film Noir', ['film noir', 'neo-noir']],
 ];
-const GENRE_VER = 2;
+const GENRE_VER = 3; // bump when EXTRA_GENRES changes so phones look the new ones up
 let genreRetryAt = 0;
 async function extraGenres() {
   let failed = false;
