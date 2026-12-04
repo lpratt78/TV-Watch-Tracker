@@ -7,7 +7,7 @@ import * as sync from './sync.js';
 import { makeLocalFolder } from './localfolder.js';
 import { readZip, parseTrakt, summarize } from './trakt.js';
 
-const APP_VERSION = '0.9.20';
+const APP_VERSION = '0.9.21';
 const $id = (id) => document.getElementById(id);
 const topEl = $id('top');
 const bodyEl = $id('body');
@@ -365,7 +365,12 @@ function countdown(d) {
   return `<div class="cd">${d === null ? '<span>TBA</span>' : d <= 0 ? '<b>Today</b>' : `<b>${d}</b><span>${d === 1 ? 'day' : 'days'}</span>`}</div>`;
 }
 let watchOpen = false;
-Object.assign(actions, { 'toggle-watching': () => { watchOpen = !watchOpen; redraw(); } });
+// Overview selector: 'all' shows every row; 'tv' or 'movie' keeps only the rows for that kind.
+let homeType = (() => { try { const v = localStorage.getItem('wt.homeType'); return ['tv', 'movie'].includes(v) ? v : 'all'; } catch { return 'all'; } })();
+Object.assign(actions, {
+  'toggle-watching': () => { watchOpen = !watchOpen; redraw(); },
+  'home-type': (el) => { homeType = el.dataset.v; try { localStorage.setItem('wt.homeType', homeType); } catch { /* ignore */ } redraw(); },
+});
 
 // What's next for a show you're watching: episodes left, or the next one coming.
 function nextUp(it) {
@@ -381,17 +386,24 @@ function renderHome() {
   const top = `<h2>Movie &amp; Show Tracker</h2><button class="icon-btn" data-a="refresh" title="Sync with Google Drive and check for new episodes">↻ ${sync.isSignedIn() ? 'Sync' : 'Refresh'}</button>`;
   const all = store.listItems();
   const hasKey = !!store.getSettings().tmdbKey;
-  const homeRows = ['trending-tv', 'for-you', 'popular-tv', 'new-tv'];
+  // Show rows first, then the same rows for movies only.
+  const homeRows = ['trending-tv', 'for-you', 'popular-tv', 'new-tv', 'trending-movie', 'for-you-movie', 'popular-movie', 'new-movie'];
   if (!genreCat) loadGenres().catch(() => {});
-  const rowsHtml = hasKey ? homeRows.map((k) => `<section data-home-row="${k}"><div class="section-h"><span>${esc(rowSpec(k).title)}</span><a href="#/browse/${k}">See all ›</a></div><div class="shelf-scroll">${skeletonRow()}</div></section>`).join('') : '';
+  // Below the selector: mixed rows show only under All; movie or show rows under All and their own button.
+  const mixed = homeType === 'all';
+  const want = (t) => homeType === 'all' || homeType === t;
+  const picker = `<div class="seg wide home-type" role="group" aria-label="Show">${[['all', 'All'], ['tv', 'Shows'], ['movie', 'Movies']].map(([k, l]) => `<button data-a="home-type" data-v="${k}" aria-pressed="${homeType === k}">${l}</button>`).join('')}</div>`;
+  const rowsHtml = hasKey ? homeRows.filter((k) => want(rowSpec(k).type)).map((k) => `<section data-home-row="${k}"><div class="section-h"><span>${esc(rowSpec(k).title)}</span><a href="#/browse/${k}">See all ›</a></div><div class="shelf-scroll">${skeletonRow()}</div></section>`).join('') : '';
   const loadRows = () => {
     const io = new IntersectionObserver((ents) => {
       for (const en of ents) {
         if (!en.isIntersecting) continue;
         io.unobserve(en.target);
         const sc = en.target.querySelector('.shelf-scroll');
-        loadRow(en.target.dataset.homeRow, 1, 'tv').then(({ items }) => {
-          const list = notInLibrary(items).filter((t) => t.type === 'tv').slice(0, 20);
+        const k = en.target.dataset.homeRow;
+        const t0 = rowSpec(k)?.type || 'tv';
+        loadRow(k, 1, t0).then(({ items }) => {
+          const list = notInLibrary(items).filter((t) => t.type === t0).slice(0, 20);
           sc.innerHTML = list.length ? list.map(sugCard).join('') : '<p class="author">Nothing new here right now.</p>';
           fillRunStatus(sc);
         }).catch((e) => { sc.outerHTML = errorBox(e); });
@@ -403,7 +415,7 @@ function renderHome() {
   if (!all.length) {
     return { top, body: `<div class="empty-state"><h3>Welcome${store.getSettings().name ? `, ${esc(store.getSettings().name)}` : ''}</h3>
       <p>Your library is empty. Find movies and shows to add to your Watchlist, and they'll show up here with countdowns to new seasons and releases.</p>
-      <a class="primary" href="#/discover">Find something to watch</a></div>${rowsHtml}`, after: loadRows };
+      <a class="primary" href="#/discover">Find something to watch</a></div>${picker}${rowsHtml}`, after: loadRows };
   }
   const watching = store.listItems('watching');
   const watchlist = store.listItems('watchlist');
@@ -430,6 +442,13 @@ function renderHome() {
   body += upcoming.length ? `<div class="auto-scroll" id="coming"><div class="track">${upcoming.map((e) => `<a class="sug rel" href="#/title/${e.itemType}/${e.id}">${cover({ title: e.title, poster: e.poster, type: e.itemType, id: e.id })}<span class="ago">${esc(untilTxt(daysUntil(e.date)))}</span>
       <span class="t">${esc(e.title)}</span><span class="why">${esc(e.what)}</span><span class="why">${esc(fmtDate(e.date))}</span></a>`).join('')}</div></div>`
     : '<p class="author">No premieres or release dates coming up for your titles yet. The app checks every time it opens.</p>';
+  // The same list split into movies only and shows only.
+  const comingCard = (e) => `<a class="sug rel" href="#/title/${e.itemType}/${e.id}">${cover({ title: e.title, poster: e.poster, type: e.itemType, id: e.id })}<span class="ago">${esc(untilTxt(daysUntil(e.date)))}</span>
+      <span class="t">${esc(e.title)}</span><span class="why">${esc(e.what)}</span><span class="why">${esc(fmtDate(e.date))}</span></a>`;
+  for (const [t, label] of [['movie', 'Movies coming up'], ['tv', 'Shows coming up']]) {
+    const part = upcoming.filter((e) => e.itemType === t);
+    if (part.length) body += `<div class="section-h">${label} <a href="#/alerts">Alerts ›</a></div><div class="auto-scroll" id="coming-${t}"><div class="track">${part.map(comingCard).join('')}</div></div>`;
+  }
 
   const tw = timeWatched(all);
   const leftMins = watching.reduce((n, it) => n + (showProgress(it)?.mins || 0), 0);
@@ -439,24 +458,39 @@ function renderHome() {
     <div><b>${watchlist.length}</b><span>On your Watchlist</span></div>
     <div><b id="time-watched">${fmtTime(tw.mins) || '–'}</b><span>Total time watched${tw.pending ? ' (adding up…)' : ''}</span></div>
     <div class="wide"><b>${fmtTime(leftMins) || '–'}</b><span>Left to watch on the shows you're watching</span></div></div>`;
+  // The All / Shows / Movies selector picks which rows show below it.
+  body += picker;
 
-  body += `<section id="new-rel"><div class="section-h"><span>Newly released</span><a href="#/browse/new-releases">See all ›</a></div><div class="auto-scroll" id="new-auto"><div class="track">${skeletonRow()}</div></div></section>`;
+  if (mixed) body += `<section id="new-rel"><div class="section-h"><span>Newly released</span><a href="#/browse/new-releases">See all ›</a></div><div class="auto-scroll" id="new-auto"><div class="track">${skeletonRow()}</div></div></section>`;
+  for (const [t, label] of [['movie', 'Newly released movies'], ['tv', 'Newly released shows']]) {
+    if (want(t)) body += `<section id="new-rel-${t}"><div class="section-h"><span>${label}</span><a href="#/browse/new-releases?type=${t}">See all ›</a></div><div class="auto-scroll" id="new-auto-${t}"><div class="track">${skeletonRow()}</div></div></section>`;
+  }
   const fillNew = () => {
-    const sec = $('#new-rel'); if (!sec) return;
-    newReleases().then((list) => {
-      if (!sec.isConnected) return;
-      if (!list.length) { sec.remove(); return; }
-      // The whole past month, newest first, slowly scrolling like Coming up.
-      sec.querySelector('.track').innerHTML = list.map(releaseCard).join('');
-      autoScroll($('#new-auto'));
-    }).catch(() => { sec.remove(); });
+    const secs = [['', $('#new-rel')], ['movie', $('#new-rel-movie')], ['tv', $('#new-rel-tv')]].filter(([, sec]) => sec);
+    if (!secs.length) return;
+    newReleases().then((all) => {
+      for (const [t, sec] of secs) {
+        if (!sec.isConnected) continue;
+        const list = t ? all.filter((x) => x.type === t) : all;
+        if (!list.length) { sec.remove(); continue; }
+        // The whole past month, newest first, slowly scrolling like Coming up.
+        sec.querySelector('.track').innerHTML = list.map(releaseCard).join('');
+        autoScroll(sec.querySelector('.auto-scroll'));
+      }
+    }).catch(() => { secs.forEach(([, sec]) => sec.remove()); });
   };
 
+  const upNextCard = (it) => `<a class="sug" href="#/title/${it.type}/${it.id}">${cover(it, '', 'w342')}<span class="t">${esc(it.title)}</span><span class="why">${esc(typeTxt(it))}${runTag(it)}</span>${genreLine(it)}</a>`;
   if (watchlist.length) {
-    body += '<div class="section-h">Up next <a href="#/library">Library ›</a></div>' + `<div class="shelf-scroll">${watchlist.map((it) => `<a class="sug" href="#/title/${it.type}/${it.id}">${cover(it, '', 'w342')}<span class="t">${esc(it.title)}</span><span class="why">${esc(typeTxt(it))}${runTag(it)}</span>${genreLine(it)}</a>`).join('')}</div>`;
+    if (mixed) body += '<div class="section-h">Up next <a href="#/library">Library ›</a></div>' + `<div class="shelf-scroll">${watchlist.map(upNextCard).join('')}</div>`;
+    // Your Watchlist split into movies only and shows only.
+    for (const [t, label] of [['movie', 'Movies up next'], ['tv', 'Shows up next']]) {
+      const part = watchlist.filter((it) => it.type === t);
+      if (part.length && want(t)) body += `<div class="section-h">${label} <a href="#/library">Library ›</a></div><div class="shelf-scroll">${part.map(upNextCard).join('')}</div>`;
+    }
   }
   body += rowsHtml;
-  return { top, body, after: () => { autoScroll($('#coming')); autoScroll($('#watch-auto')); fillNew(); loadRows(); if (tw.pending) fetchMovieInfo(); } };
+  return { top, body, after: () => { autoScroll($('#coming')); autoScroll($('#coming-movie')); autoScroll($('#coming-tv')); autoScroll($('#watch-auto')); fillNew(); loadRows(); if (tw.pending) fetchMovieInfo(); } };
 }
 
 const NEW_DAYS = 30;
@@ -879,12 +913,15 @@ function rowSpec(key, services = []) {
   const specs = {
     trending: { title: 'Trending this week', path: (t) => `/trending/${t === 'all' ? 'all' : t}/week` },
     'trending-tv': { title: 'Trending shows', type: 'tv', path: () => '/trending/tv/week' },
+    'trending-movie': { title: 'Trending movies', type: 'movie', path: () => '/trending/movie/week' },
     'popular-movie': { title: 'Popular movies', type: 'movie', path: () => '/movie/popular' },
     'popular-tv': { title: 'Popular shows', type: 'tv', path: () => '/tv/popular' },
     'upcoming-movie': { title: 'Coming soon to theaters', type: 'movie', path: () => '/movie/upcoming', params: () => ({ region: region() }), keep: (m) => !m.date || m.date >= isoDay() },
     'onair-tv': { title: 'New episodes this week', type: 'tv', path: () => '/tv/on_the_air' },
     'new-tv': { title: 'New shows', type: 'tv', path: () => '/discover/tv', params: () => ({ 'first_air_date.gte': isoDay(-90), 'first_air_date.lte': isoDay(), sort_by: 'popularity.desc', watch_region: region(), with_watch_monetization_types: 'flatrate|free|ads' }) },
+    'new-movie': { title: 'New movies', type: 'movie', path: () => '/discover/movie', params: () => ({ 'primary_release_date.gte': isoDay(-90), 'primary_release_date.lte': isoDay(), sort_by: 'popularity.desc', 'vote_count.gte': 20, region: region() }) },
     'for-you': { title: 'Suggested for you', type: 'tv' },
+    'for-you-movie': { title: 'Suggested movies for you', type: 'movie' },
     suggest: { title: 'Suggestions for you', fresh: true },
     random: { title: 'Random picks', fresh: true },
     'genre-pop': { title: 'Popular' },
@@ -1042,6 +1079,7 @@ async function loadRowRaw(key, page = 1, type = 'all', genre = null, filters = {
     return { items: interleave(res.flatMap((r) => r.lists)), more: res.some((r) => r.more) };
   };
   if (key === 'for-you') { const r = await suggestions(page); return genre ? { ...r, items: r.items.filter((t) => inGenre(t, genre)) } : r; }
+  if (key === 'for-you-movie') { const r = await suggestionsAll(page, 'movie'); return genre ? { ...r, items: r.items.filter((t) => inGenre(t, genre)) } : r; }
   if (key === 'genre-pop') return genre ? fromDiscover(typesFor(), { sort_by: 'popularity.desc', 'vote_count.gte': 50 }) : { items: [], more: false };
   if (key === 'suggest') {
     if (genre?.kw) return loadRowRaw('genre-pop', page, type, genre, filters);
@@ -1053,6 +1091,7 @@ async function loadRowRaw(key, page = 1, type = 'all', genre = null, filters = {
   if (genre && (key === 'popular-movie' || key === 'popular-tv')) return fromDiscover(typesFor(spec.type), { sort_by: 'popularity.desc', 'vote_count.gte': 50 });
   if (spec.provider) return fromDiscover(typesFor(), { with_watch_providers: spec.provider, watch_region: region, with_watch_monetization_types: 'flatrate|free|ads', sort_by: 'popularity.desc', ...filters });
   if (genre && key === 'new-tv') return fromDiscover(typesFor('tv'), spec.params());
+  if (genre && key === 'new-movie') return fromDiscover(typesFor('movie'), spec.params());
   // Keyword genres can't be checked on these lists, so they come from discover searches that match them instead.
   if (genre?.kw && key === 'trending') return fromDiscover(typesFor(), { sort_by: 'popularity.desc', 'vote_count.gte': 20 });
   if (genre?.kw && key === 'upcoming-movie') return fromDiscover(typesFor('movie'), { 'primary_release_date.gte': isoDay(), 'primary_release_date.lte': isoDay(120), region, with_release_type: '2|3', sort_by: 'popularity.desc' });
@@ -1144,9 +1183,11 @@ async function randomPicks(page, types, genre = null) {
 async function renderBrowse(r) {
   const key = r.args[0] || '';
   if (key === 'new-releases') {
-    const top = '<button class="icon-btn" data-a="back">‹ Back</button><h2>Newly released</h2>';
-    const list = await newReleases();
-    return { top, body: list.length ? `<p class="author">Movies and shows out in the past month, newest first. Titles already in your library are under Coming up.</p><div class="grid browse">${list.map(releaseCard).join('')}</div><p class="muted-note">${list.length} titles</p>` : '<div class="empty-note">Nothing new in the past month.</div>' };
+    const only = ['movie', 'tv'].includes(r.query.get('type')) ? r.query.get('type') : '';
+    const what = only === 'movie' ? 'movies' : only === 'tv' ? 'shows' : '';
+    const top = `<button class="icon-btn" data-a="back">‹ Back</button><h2>Newly released${what ? ` ${what}` : ''}</h2>`;
+    const list = (await newReleases()).filter((x) => !only || x.type === only);
+    return { top, body: list.length ? `<p class="author">${what ? what[0].toUpperCase() + what.slice(1) : 'Movies and shows'} out in the past month, newest first. Titles already in your library are under Coming up.</p><div class="grid browse">${list.map(releaseCard).join('')}</div><p class="muted-note">${list.length} titles</p>` : '<div class="empty-note">Nothing new in the past month.</div>' };
   }
   let services = [];
   if (key.startsWith('provider-')) { try { services = await T.providerList(); } catch { /* ignore */ } }
