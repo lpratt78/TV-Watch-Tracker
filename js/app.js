@@ -7,11 +7,7 @@ import * as sync from './sync.js';
 import { makeLocalFolder } from './localfolder.js';
 import { readZip, parseTrakt, summarize } from './trakt.js';
 
-<<<<<<< HEAD
-const APP_VERSION = '0.9.16';
-=======
-const APP_VERSION = '0.9.17';
->>>>>>> origin/main
+const APP_VERSION = '0.9.18';
 const $id = (id) => document.getElementById(id);
 const topEl = $id('top');
 const bodyEl = $id('body');
