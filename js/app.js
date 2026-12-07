@@ -7,7 +7,7 @@ import * as sync from './sync.js';
 import { makeLocalFolder } from './localfolder.js';
 import { readZip, parseTrakt, summarize } from './trakt.js';
 
-const APP_VERSION = '0.9.21';
+const APP_VERSION = '0.9.22';
 const $id = (id) => document.getElementById(id);
 const topEl = $id('top');
 const bodyEl = $id('body');
@@ -204,9 +204,9 @@ const TABS = [
   { id: 'alerts', label: 'Alerts', icon: ICONS.alerts },
   { id: 'me', label: 'Me', icon: ICONS.more },
 ];
-const SCREENS = { home: renderHome, library: renderLibrary, discover: renderDiscover, alerts: renderAlerts, me: renderMe, about: renderAbout, title: renderTitle, season: renderSeason, browse: renderBrowse, mylists: renderMyLists, lists: renderLists, list: renderLibrary, services: renderServices, service: renderLibrary, pickservices: renderPickServices, top: renderTop };
+const SCREENS = { home: renderHome, continue: renderContinue, library: renderLibrary, discover: renderDiscover, alerts: renderAlerts, me: renderMe, about: renderAbout, title: renderTitle, season: renderSeason, browse: renderBrowse, mylists: renderMyLists, lists: renderLists, list: renderLibrary, services: renderServices, service: renderLibrary, pickservices: renderPickServices, top: renderTop };
 const ALIASES = { updates: 'alerts', settings: 'me', search: 'discover', calendar: 'alerts' };
-const TAB_OF = { about: 'me', title: null, season: null, browse: 'discover', mylists: 'lists', list: 'lists', library: 'lists', service: 'services', pickservices: 'me', top: 'discover' };
+const TAB_OF = { continue: 'home', about: 'me', title: null, season: null, browse: 'discover', mylists: 'lists', list: 'lists', library: 'lists', service: 'services', pickservices: 'me', top: 'discover' };
 let current = { name: 'home', args: [], query: new URLSearchParams() };
 let activeTab = 'home';
 
@@ -364,21 +364,151 @@ const currentTheme = () => { try { return localStorage.getItem('wt.theme') || 'a
 function countdown(d) {
   return `<div class="cd">${d === null ? '<span>TBA</span>' : d <= 0 ? '<b>Today</b>' : `<b>${d}</b><span>${d === 1 ? 'day' : 'days'}</span>`}</div>`;
 }
-let watchOpen = false;
 // Overview selector: 'all' shows every row; 'tv' or 'movie' keeps only the rows for that kind.
 let homeType = (() => { try { const v = localStorage.getItem('wt.homeType'); return ['tv', 'movie'].includes(v) ? v : 'all'; } catch { return 'all'; } })();
 Object.assign(actions, {
-  'toggle-watching': () => { watchOpen = !watchOpen; redraw(); },
   'home-type': (el) => { homeType = el.dataset.v; try { localStorage.setItem('wt.homeType', homeType); } catch { /* ignore */ } redraw(); },
 });
 
-// What's next for a show you're watching: episodes left, or the next one coming.
-function nextUp(it) {
-  const p = showProgress(it);
-  const soon = entriesFor(it.type, it.id).find((x) => x.upcoming);
-  if (soon) return `Next: ${soon.what} · ${soon.date ? inDays(soon.date) : 'date TBA'}`;
-  if (p?.aired) return '';
-  return `Started ${new Date(it.startedAt || it.updatedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
+// ---------- Continue Watching ----------
+// Each show you're on, with the next released episode you haven't seen in the season you're on.
+// A show leaves the list when that season is done (or you're caught up), and comes back when a new
+// episode of it comes out. A new season that premiered in the past month shows too, as a Premiere.
+// Episode names, dates and run times come from TMDB's season lists, kept on this device for 6 hours.
+const CW_KEY = 'wt.cwSeasons';
+const CW_MS = 6 * 3600e3;
+const cwCache = (() => { try { return JSON.parse(localStorage.getItem(CW_KEY) || '{}'); } catch { return {}; } })();
+const cwSave = () => {
+  const old = Date.now() - 14 * 864e5;
+  for (const [k, v] of Object.entries(cwCache)) if (v.t < old) delete cwCache[k];
+  try { localStorage.setItem(CW_KEY, JSON.stringify(cwCache)); } catch { /* ignore */ }
+};
+const cwSeason = (id, n) => cwCache[`${id}x${n}`] || null;
+const cwWant = new Set(); // season lists to fetch: "id x n"
+const cwTried = new Set(); // fetched (or tried) since the app opened, so being offline can't loop
+const NEW_EP_DAYS = 7, PREMIERE_DAYS = 30;
+
+function cwEntry(it) {
+  if (it.type !== 'tv') return null;
+  const info = store.getShowInfo(it.id);
+  if (!info) return null;
+  const eps = realEps(it);
+  const allDone = it.status === 'watched' && !eps.length; // marked Watched without episode detail
+  const set = new Set(eps);
+  const nums = Object.keys(info.seasons).map(Number).filter((n) => n > 0 && info.seasons[n].count).sort((a, b) => a - b);
+  if (!nums.length) return null;
+  const seen = nums.filter((n) => eps.some((c) => c.startsWith(`${n}x`)));
+  const today = isoDay();
+  // Released episodes of a season, from the season list if we have it, else from the cached counts.
+  const released = (n) => {
+    const sd = cwSeason(it.id, n);
+    if (!sd || Date.now() - sd.t > CW_MS) cwWant.add(`${it.id}x${n}`);
+    if (sd) return sd.eps.filter((e) => e.d && e.d <= today);
+    return Array.from({ length: info.seasons[n]?.aired || 0 }, (_, k) => ({ e: k + 1 }));
+  };
+  const build = (n, kind) => {
+    const out = released(n);
+    const left = out.filter((e) => !set.has(`${n}x${e.e}`));
+    if (!left.length) return null;
+    const next = left[0];
+    const days = next.d ? daysUntil(next.d) : null;
+    const fresh = (lim) => days !== null && days <= 0 && days >= -lim;
+    const e1 = out.find((e) => e.e === 1);
+    const premiered = !!e1?.d && daysUntil(e1.d) >= -PREMIERE_DAYS;
+    const pill = next.e === 1 && fresh(PREMIERE_DAYS) ? 'Premiere' : fresh(NEW_EP_DAYS) ? 'New' : '';
+    if (kind === 'premiere' && !premiered) return null;
+    const rt = (e) => e.r || info.runtime || 0;
+    return {
+      it, n, next, code: `${n}x${next.e}`, pill, left: left.length, done: out.length - left.length, out: out.length,
+      mins: left.reduce((m, e) => m + rt(e), 0), rt: rt(next), still: next.s || '', bd: info.bd || '',
+      name: next.name || '', allDone,
+    };
+  };
+  // Where you are: the last season you've watched any of (on Watching with nothing checked yet: the first).
+  if (!allDone && (seen.length || (it.status === 'watching' && !it.progress?.seen))) {
+    const cur = seen.length ? seen[seen.length - 1] : nums[0];
+    const here = build(cur, 'next');
+    if (here) return here;
+  }
+  // A new season that premiered in the past month, for any show in your lists, until you finish it.
+  const last = info.last;
+  if (!last?.s || !last.date || daysUntil(last.date) < -PREMIERE_DAYS) return null;
+  if (seen.length && last.s <= seen[seen.length - 1]) return null;
+  if (!info.seasons[last.s]?.aired && !cwSeason(it.id, last.s)) return null;
+  return build(last.s, 'premiere');
+}
+// Shows to continue, most recently checked or changed first.
+function continueList() {
+  return store.listItems().filter((it) => it.type === 'tv').map(cwEntry).filter(Boolean);
+}
+const epLabel = (c) => `S${c.n} · E${c.next.e}${c.name ? ` - ${c.name}` : ''}`;
+const cwPill = (c) => (c.pill ? `<span class="cw-new${c.pill === 'Premiere' ? ' prem' : ''}"><i></i>${c.pill}</span>` : '');
+const cwBar = (c) => `<span class="cw-bar"><span class="fill" style="width:${c.out ? Math.round((c.done / c.out) * 100) : 0}%"></span>
+  <span class="l">${esc(fmtTime(c.rt) || `E${c.next.e}`)}</span><span class="r">${c.left} left${c.mins ? ` · ${esc(fmtTime(c.mins))}` : ''}</span></span>`;
+const cwCheck = (c) => `<button class="cw-check" data-a="cw-check" data-id="${c.it.id}" data-v="${c.code}" aria-label="Mark ${esc(c.it.title)} ${esc(epLabel(c))} watched"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 12.5l5 5L19.5 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>`;
+// Overview card: wide picture with the progress pill on it, title and episode under it.
+function cwCard(c) {
+  const pic = T.img(c.bd, 'w780') || T.img(c.still, 'w780') || T.img(c.it.poster, 'w500');
+  return `<div class="cw-card"><a class="cw-pic" href="#/title/tv/${c.it.id}" style="background:${colorFor(c.it.title)}">${pic ? `<img src="${esc(pic)}" alt="" loading="lazy">` : `<b>${esc(c.it.title)}</b>`}${cwPill(c)}${cwBar(c)}</a>
+    <div class="cw-foot"><a href="#/title/tv/${c.it.id}" class="cw-txt"><span class="t">${esc(c.it.title)}</span><span class="why">${esc(epLabel(c))}</span></a>${cwCheck(c)}</div></div>`;
+}
+// Full list row: poster, title, episode, progress pill and the check.
+function cwRow(c) {
+  const bg = T.img(c.bd || c.still, 'w780');
+  return `<div class="cw-row-item">${bg ? `<img class="cw-bg" src="${esc(bg)}" alt="" loading="lazy">` : ''}<a class="cw-poster" href="#/title/tv/${c.it.id}">${cover(c.it, '', 'w154')}</a>
+    <div class="cw-mid"><a href="#/season/${c.it.id}/${c.n}" class="cw-txt"><span class="t">${esc(c.it.title)}</span><span class="why">${esc(epLabel(c))}</span></a>${cwPill(c)}${cwBar(c)}</div>${cwCheck(c)}</div>`;
+}
+// Look up season lists (and the show's wide picture) for the shows on the list, then redraw once.
+let cwBusy = false;
+async function fillContinue() {
+  if (cwBusy || !store.getSettings().tmdbKey) return;
+  const todo = [...cwWant].filter((k) => !cwTried.has(k));
+  const shows = continueList().map((c) => c.it.id).filter((id) => store.getShowInfo(id)?.bd === undefined && !cwTried.has(`bd${id}`));
+  cwWant.clear();
+  if (!todo.length && !shows.length) return;
+  cwBusy = true;
+  const jobs = [
+    ...todo.map((k) => async () => {
+      cwTried.add(k);
+      const [id, n] = k.split('x').map(Number);
+      const s = await T.tmdb(`/tv/${id}/season/${n}`);
+      cwCache[k] = { t: Date.now(), eps: (s.episodes || []).map((e) => ({ e: e.episode_number, name: e.name || '', d: e.air_date || '', r: e.runtime || 0, s: e.still_path || '' })) };
+    }),
+    ...shows.map((id) => async () => { cwTried.add(`bd${id}`); store.saveShowInfo(await T.tvLite(id)); }),
+  ];
+  let i = 0;
+  await Promise.all(Array.from({ length: 4 }, async () => { while (i < jobs.length) { try { await jobs[i++](); } catch { /* try again next time */ } } }));
+  cwSave();
+  cwBusy = false;
+  if (['home', 'continue'].includes(current.name)) {
+    continueList(); // may ask for more seasons (a premiere)
+    await redraw();
+    if (cwWant.size) fillContinue();
+  }
+}
+Object.assign(actions, {
+  'cw-check': (el) => {
+    const id = Number(el.dataset.id); const code = el.dataset.v;
+    const it = store.getItem('tv', id);
+    if (!it) return;
+    const c = cwEntry(it);
+    const label = c && c.code === code ? epLabel(c) : `S${code.split('x')[0]} · E${code.split('x')[1]}`;
+    const info = store.getShowInfo(id);
+    const codes = [code];
+    // Marked Watched without episode detail: earlier seasons count as watched.
+    if (c?.allDone && info) for (const [sn, si] of Object.entries(info.seasons)) if (Number(sn) > 0 && Number(sn) < c.n) for (let k = 1; k <= si.aired; k++) codes.push(`${sn}x${k}`);
+    store.setEpisodes(it, codes, true, info?.aired);
+    toast(`Marked ${it.title} ${label} as watched now!`);
+    // The show moves to the front of the list (it was just changed).
+    redraw().then(() => { const row = $('.cw-scroll'); if (row) row.scrollLeft = 0; });
+  },
+});
+function renderContinue() {
+  const top = '<button class="icon-btn" data-a="back">‹ Back</button><h2>Continue Watching</h2>';
+  const list = continueList();
+  const body = list.length ? `<div class="cw-list">${list.map(cwRow).join('')}</div>`
+    : '<p class="author">You\'re all caught up. Shows you\'re watching show up here when there\'s a new episode to watch.</p>';
+  return { top, body, after: () => fillContinue() };
 }
 
 function renderHome() {
@@ -422,21 +552,11 @@ function renderHome() {
   const watchedYear = store.listItems('watched').filter((i) => new Date(i.watchedAt || i.updatedAt).getFullYear() === y);
   const upcoming = store.getUpdatesCache().entries.filter((e) => e.upcoming);
 
-  // Watching now: one stacked card that opens into a card per title.
-  let body = '<div class="section-h">Watching now</div>';
-  if (!watching.length) body += '<p class="author">Nothing on Watching right now. Open a show and set it to Watching to start.</p>';
-  else {
-    const left = watching.reduce((n, it) => n + (showProgress(it)?.left || 0), 0);
-    const mins = watching.reduce((n, it) => n + (showProgress(it)?.mins || 0), 0);
-    // The covers scroll slowly inside the card (like Coming up); a div so the strip can be swiped.
-    body += `<div class="stack ${watchOpen ? 'open' : ''}" role="button" tabindex="0" data-a="toggle-watching" aria-expanded="${watchOpen}" aria-label="Watching ${watching.length}. ${watchOpen ? 'Tap to close' : 'Tap to see each one'}">
-      <span class="spread auto-scroll" id="watch-auto"><span class="track">${watching.map((it) => cover(it, '', 'w342')).join('')}</span></span>
-      <span class="stack-foot"><b>Watching ${watching.length}</b>${left ? `<span>${left} episodes left${mins ? ` · ${fmtTime(mins)}` : ''}</span>` : ''}<span class="chev" aria-hidden="true">›</span></span></div>`;
-    if (watchOpen) body += `<div class="stack-list">${watching.map((it) => `<a class="now" href="#/title/${it.type}/${it.id}">${cover(it)}<div class="meta">
-      <span class="title">${esc(it.title)}</span><span class="author">${esc(typeTxt(it))}${runTag(it)}</span>
-      ${nextUp(it) ? `<span class="series">${esc(nextUp(it))}</span>` : ''}${progressHtml(it)}
-      ${it.rating ? stars(it.rating) : ''}</div></a>`).join('')}</div>`;
-  }
+  // Continue Watching: the next episode of each show you're on, in wide cards you swipe through by hand.
+  const cw = continueList();
+  let body = `<div class="section-h"><span>Continue Watching</span><a href="#/continue">See all ›</a></div>`;
+  body += cw.length ? `<div class="shelf-scroll cw-scroll">${cw.map(cwCard).join('')}</div>`
+    : '<p class="author">You\'re all caught up. Open a show and check off an episode to see it here.</p>';
 
   body += '<div class="section-h">Coming up <a href="#/alerts">Alerts ›</a></div>';
   body += upcoming.length ? `<div class="auto-scroll" id="coming"><div class="track">${upcoming.map((e) => `<a class="sug rel" href="#/title/${e.itemType}/${e.id}">${cover({ title: e.title, poster: e.poster, type: e.itemType, id: e.id })}<span class="ago">${esc(untilTxt(daysUntil(e.date)))}</span>
@@ -490,7 +610,7 @@ function renderHome() {
     }
   }
   body += rowsHtml;
-  return { top, body, after: () => { autoScroll($('#coming')); autoScroll($('#coming-movie')); autoScroll($('#coming-tv')); autoScroll($('#watch-auto')); fillNew(); loadRows(); if (tw.pending) fetchMovieInfo(); } };
+  return { top, body, after: () => { autoScroll($('#coming')); autoScroll($('#coming-movie')); autoScroll($('#coming-tv')); fillContinue(); fillNew(); loadRows(); if (tw.pending) fetchMovieInfo(); } };
 }
 
 const NEW_DAYS = 30;
