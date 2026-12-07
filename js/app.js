@@ -7,7 +7,7 @@ import * as sync from './sync.js';
 import { makeLocalFolder } from './localfolder.js';
 import { readZip, parseTrakt, summarize } from './trakt.js';
 
-const APP_VERSION = '0.9.24';
+const APP_VERSION = '0.9.25';
 const $id = (id) => document.getElementById(id);
 const topEl = $id('top');
 const bodyEl = $id('body');
@@ -427,11 +427,13 @@ function cwEntry(it) {
     const here = build(cur, 'next');
     if (here) return here;
   }
-  // A new season that is airing now (or ended in the past month), for any show in your lists, until you finish it.
+  // A new season that is airing now (or ended in the past month), for a show you've started, until you finish it.
   const last = info.last;
   if (!last?.s || !last.date) return null;
   const airing = (info.seasons[last.s]?.count || 0) > (info.seasons[last.s]?.aired || 0) || info.next;
   if (!airing && daysUntil(last.date) < -PREMIERE_DAYS) return null;
+  // Only for shows you've started: a Watchlist show you haven't watched any of stays off.
+  if (!seen.length && !allDone) return null;
   if (seen.length && last.s <= seen[seen.length - 1]) return null;
   return build(last.s, 'new-season');
 }
