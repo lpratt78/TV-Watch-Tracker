@@ -261,7 +261,7 @@ export function saveShowInfo(show) {
   const runtime = (show.episode_run_time || []).find(Boolean) || show.last_episode_to_air?.runtime || show.next_episode_to_air?.runtime || 0;
   // The latest episode out, for the "Newly released" row on Overview.
   const lastOut = last?.air_date ? { s: last.season_number, e: last.episode_number, name: last.name || '', date: last.air_date } : null;
-  all[show.id] = { seasons, aired, total, runtime, status: show.status || '', bd: show.backdrop_path || '', genres: (show.genres || []).map((g) => g.id), last: lastOut, t: Date.now() };
+  all[show.id] = { seasons, aired, total, runtime, status: show.status || '', bd: show.backdrop_path || '', next: show.next_episode_to_air?.air_date || '', genres: (show.genres || []).map((g) => g.id), last: lastOut, t: Date.now() };
   write(SHOWINFO_KEY, all);
 }
 
