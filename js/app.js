@@ -7,7 +7,7 @@ import * as sync from './sync.js';
 import { makeLocalFolder } from './localfolder.js';
 import { readZip, parseTrakt, summarize } from './trakt.js';
 
-const APP_VERSION = '0.9.23';
+const APP_VERSION = '0.9.24';
 const $id = (id) => document.getElementById(id);
 const topEl = $id('top');
 const bodyEl = $id('body');
@@ -557,11 +557,7 @@ function renderHome() {
   body += cw.length ? `<div class="shelf-scroll cw-scroll">${cw.map(cwCard).join('')}</div>`
     : '<p class="author">You\'re all caught up. Open a show and check off an episode to see it here.</p>';
 
-  body += '<div class="section-h">Coming up <a href="#/alerts">Alerts ›</a></div>';
-  body += upcoming.length ? `<div class="auto-scroll" id="coming"><div class="track">${upcoming.map((e) => `<a class="sug rel" href="#/title/${e.itemType}/${e.id}">${cover({ title: e.title, poster: e.poster, type: e.itemType, id: e.id })}<span class="ago">${esc(untilTxt(daysUntil(e.date)))}</span>
-      <span class="t">${esc(e.title)}</span><span class="why">${esc(e.what)}</span><span class="why">${esc(fmtDate(e.date))}</span></a>`).join('')}</div></div>`
-    : '<p class="author">No premieres or release dates coming up for your titles yet. The app checks every time it opens.</p>';
-  // The same list split into movies only and shows only.
+  // Coming up, split into movies only and shows only (the mixed row was removed at Luke's request).
   const comingCard = (e) => `<a class="sug rel" href="#/title/${e.itemType}/${e.id}">${cover({ title: e.title, poster: e.poster, type: e.itemType, id: e.id })}<span class="ago">${esc(untilTxt(daysUntil(e.date)))}</span>
       <span class="t">${esc(e.title)}</span><span class="why">${esc(e.what)}</span><span class="why">${esc(fmtDate(e.date))}</span></a>`;
   for (const [t, label] of [['movie', 'Movies coming up'], ['tv', 'Shows coming up']]) {
@@ -609,7 +605,7 @@ function renderHome() {
     }
   }
   body += rowsHtml;
-  return { top, body, after: () => { autoScroll($('#coming')); autoScroll($('#coming-movie')); autoScroll($('#coming-tv')); fillContinue(); fillNew(); loadRows(); if (tw.pending) fetchMovieInfo(); } };
+  return { top, body, after: () => { autoScroll($('#coming-movie')); autoScroll($('#coming-tv')); fillContinue(); fillNew(); loadRows(); if (tw.pending) fetchMovieInfo(); } };
 }
 
 const NEW_DAYS = 30;
