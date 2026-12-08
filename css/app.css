@@ -111,7 +111,7 @@ button,input,select{font:inherit;color:inherit}
 .seg.wide{display:grid;grid-template-columns:repeat(3,1fr);width:100%}
 .shelf-scroll{display:flex;gap:10px;overflow-x:auto;padding-bottom:6px;scrollbar-width:none}
 .shelf-scroll::-webkit-scrollbar{display:none}
-.sug{flex:none;width:118px;display:flex;flex-direction:column;gap:5px;text-decoration:none;color:var(--ink)}
+.sug{flex:none;width:142px;display:flex;flex-direction:column;gap:5px;text-decoration:none;color:var(--ink)}
 .sug .cover{width:100%;height:auto;aspect-ratio:2/3}
 .sug .t{font-size:12.5px;font-weight:600;line-height:1.25;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 .sug .why{font-size:11px;color:var(--muted);line-height:1.35}
@@ -457,7 +457,7 @@ section[data-home-row] .section-h{margin-top:18px}
   .auto-scroll{margin:0 -28px;padding:0 28px 4px}
   .genre-chips{margin:4px -28px 2px;padding:2px 28px 4px}
   .grid{grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:18px 14px}
-  .sug{width:142px}
+  .sug{width:170px}
   .stack .spread .cover{width:142px}
   .up-card{width:290px}
   .hero{gap:20px}
@@ -487,7 +487,7 @@ section[data-home-row] .section-h{margin-top:18px}
   .auto-scroll{margin:0 -36px;padding:0 36px 4px}
   .genre-chips{margin:4px -36px 2px;padding:2px 36px 4px}
   .grid{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}
-  .sug{width:156px}
+  .sug{width:188px}
   .stack .spread .cover{width:156px}
   .toast{bottom:28px}
 }
