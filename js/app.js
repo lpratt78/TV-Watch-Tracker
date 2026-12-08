@@ -7,7 +7,7 @@ import * as sync from './sync.js';
 import { makeLocalFolder } from './localfolder.js';
 import { readZip, parseTrakt, summarize } from './trakt.js';
 
-const APP_VERSION = '0.9.26';
+const APP_VERSION = '0.9.27';
 const $id = (id) => document.getElementById(id);
 const topEl = $id('top');
 const bodyEl = $id('body');
@@ -365,7 +365,8 @@ function countdown(d) {
   return `<div class="cd">${d === null ? '<span>TBA</span>' : d <= 0 ? '<b>Today</b>' : `<b>${d}</b><span>${d === 1 ? 'day' : 'days'}</span>`}</div>`;
 }
 // Overview selector: 'all' shows every row; 'tv' or 'movie' keeps only the rows for that kind.
-let homeType = (() => { try { const v = localStorage.getItem('wt.homeType'); return ['tv', 'movie'].includes(v) ? v : 'all'; } catch { return 'all'; } })();
+// Overview shows either shows or movies, picked by the toggle at the top (remembered; shows by default).
+let homeType = (() => { try { return localStorage.getItem('wt.homeType') === 'movie' ? 'movie' : 'tv'; } catch { return 'tv'; } })();
 Object.assign(actions, {
   'home-type': (el) => { homeType = el.dataset.v; try { localStorage.setItem('wt.homeType', homeType); } catch { /* ignore */ } redraw(); },
 });
@@ -514,16 +515,17 @@ function renderContinue() {
 
 function renderHome() {
   const y = YEAR();
-  const top = `<h2>Movie &amp; Show Tracker</h2><button class="icon-btn" data-a="refresh" title="Sync with Google Drive and check for new episodes">↻ ${sync.isSignedIn() ? 'Sync' : 'Refresh'}</button>`;
   const all = store.listItems();
   const hasKey = !!store.getSettings().tmdbKey;
   // Show rows first, then the same rows for movies only.
   const homeRows = ['trending-tv', 'for-you', 'popular-tv', 'new-tv', 'trending-movie', 'for-you-movie', 'popular-movie', 'new-movie'];
   if (!genreCat) loadGenres().catch(() => {});
-  // Below the selector: mixed rows show only under All; movie or show rows under All and their own button.
-  const mixed = homeType === 'all';
-  const want = (t) => homeType === 'all' || homeType === t;
-  const picker = `<div class="seg wide home-type" role="group" aria-label="Show">${[['all', 'All'], ['tv', 'Shows'], ['movie', 'Movies']].map(([k, l]) => `<button data-a="home-type" data-v="${k}" aria-pressed="${homeType === k}">${l}</button>`).join('')}</div>`;
+  // The Shows / Movies toggle at the top: every row below is for that type only, in the same order.
+  const isTv = homeType === 'tv';
+  const want = (t) => homeType === t;
+  // It sits top right where Refresh used to be (pull down to refresh instead, Luke's request).
+  const picker = `<div class="seg home-type" role="group" aria-label="Show">${[['tv', 'Shows'], ['movie', 'Movies']].map(([k, l]) => `<button data-a="home-type" data-v="${k}" aria-pressed="${homeType === k}">${l}</button>`).join('')}</div>`;
+  const top = `<h2>Movie &amp; Show Tracker</h2>${picker}`;
   const rowsHtml = hasKey ? homeRows.filter((k) => want(rowSpec(k).type)).map((k) => `<section data-home-row="${k}"><div class="section-h"><span>${esc(rowSpec(k).title)}</span><a href="#/browse/${k}">See all ›</a></div><div class="shelf-scroll">${skeletonRow()}</div></section>`).join('') : '';
   const loadRows = () => {
     const io = new IntersectionObserver((ents) => {
@@ -546,49 +548,50 @@ function renderHome() {
   if (!all.length) {
     return { top, body: `<div class="empty-state"><h3>Welcome${store.getSettings().name ? `, ${esc(store.getSettings().name)}` : ''}</h3>
       <p>Your library is empty. Find movies and shows to add to your Watchlist, and they'll show up here with countdowns to new seasons and releases.</p>
-      <a class="primary" href="#/discover">Find something to watch</a></div>${picker}${rowsHtml}`, after: loadRows };
+      <a class="primary" href="#/discover">Find something to watch</a></div>${rowsHtml}`, after: loadRows };
   }
-  const watching = store.listItems('watching');
-  const watchlist = store.listItems('watchlist');
-  const watchedYear = store.listItems('watched').filter((i) => new Date(i.watchedAt || i.updatedAt).getFullYear() === y);
+  const mine = all.filter((i) => want(i.type));
+  const watching = store.listItems('watching').filter((i) => want(i.type));
+  const watchlist = store.listItems('watchlist').filter((i) => want(i.type));
+  const watchedYear = store.listItems('watched').filter((i) => want(i.type)).filter((i) => new Date(i.watchedAt || i.updatedAt).getFullYear() === y);
   const upcoming = store.getUpdatesCache().entries.filter((e) => e.upcoming);
 
-  // Continue Watching: the next episode of each show you're on, in wide cards you swipe through by hand.
-  const cw = continueList();
-  let body = `<div class="section-h"><span>Continue Watching</span><a href="#/continue">See all ›</a></div>`;
-  body += cw.length ? `<div class="shelf-scroll cw-scroll">${cw.map(cwCard).join('')}</div>`
-    : '<p class="author">You\'re all caught up. Open a show and check off an episode to see it here.</p>';
+  let body = '';
+  // Continue Watching (shows only): the next episode of each show you're on, in wide cards you swipe through by hand.
+  if (isTv) {
+    const cw = continueList();
+    body += `<div class="section-h"><span>Continue Watching</span><a href="#/continue">See all ›</a></div>`;
+    body += cw.length ? `<div class="shelf-scroll cw-scroll">${cw.map(cwCard).join('')}</div>`
+      : '<p class="author">You\'re all caught up. Open a show and check off an episode to see it here.</p>';
+  }
 
   // Coming up, split into movies only and shows only (the mixed row was removed at Luke's request).
   const comingCard = (e) => `<a class="sug rel" href="#/title/${e.itemType}/${e.id}">${cover({ title: e.title, poster: e.poster, type: e.itemType, id: e.id })}<span class="ago">${esc(untilTxt(daysUntil(e.date)))}</span>
       <span class="t">${esc(e.title)}</span><span class="why">${esc(e.what)}</span><span class="why">${esc(fmtDate(e.date))}</span></a>`;
   for (const [t, label] of [['movie', 'Movies coming up'], ['tv', 'Shows coming up']]) {
     const part = upcoming.filter((e) => e.itemType === t);
-    if (part.length) body += `<div class="section-h">${label} <a href="#/alerts">Alerts ›</a></div><div class="auto-scroll" id="coming-${t}"><div class="track">${part.map(comingCard).join('')}</div></div>`;
+    if (part.length && want(t)) body += `<div class="section-h">${label} <a href="#/alerts">Alerts ›</a></div><div class="auto-scroll" id="coming-${t}"><div class="track">${part.map(comingCard).join('')}</div></div>`;
   }
 
-  const tw = timeWatched(all);
+  const tw = timeWatched(mine);
   const leftMins = watching.reduce((n, it) => n + (showProgress(it)?.mins || 0), 0);
   body += `<div class="section-h">${y} so far</div><div class="sum">
     <div><b>${watchedYear.length}</b><span>Watched in ${y}</span></div>
-    <div><b>${watching.length}</b><span>Watching now</span></div>
+    ${isTv ? `<div><b>${watching.length}</b><span>Watching now</span></div>` : ''}
     <div><b>${watchlist.length}</b><span>On your Watchlist</span></div>
-    <div><b id="time-watched">${fmtTime(tw.mins) || '–'}</b><span>Total time watched${tw.pending ? ' (adding up…)' : ''}</span></div>
-    <div class="wide"><b>${fmtTime(leftMins) || '–'}</b><span>Left to watch on the shows you're watching</span></div></div>`;
-  // The All / Shows / Movies selector picks which rows show below it.
-  body += picker;
+    <div${isTv ? '' : ' class="wide"'}><b id="time-watched">${fmtTime(tw.mins) || '–'}</b><span>Total time watched${tw.pending ? ' (adding up…)' : ''}</span></div>
+    ${isTv ? `<div class="wide"><b>${fmtTime(leftMins) || '–'}</b><span>Left to watch on the shows you're watching</span></div>` : ''}</div>`;
 
-  if (mixed) body += `<section id="new-rel"><div class="section-h"><span>Newly released</span><a href="#/browse/new-releases">See all ›</a></div><div class="auto-scroll" id="new-auto"><div class="track">${skeletonRow()}</div></div></section>`;
   for (const [t, label] of [['movie', 'Newly released movies'], ['tv', 'Newly released shows']]) {
     if (want(t)) body += `<section id="new-rel-${t}"><div class="section-h"><span>${label}</span><a href="#/browse/new-releases?type=${t}">See all ›</a></div><div class="auto-scroll" id="new-auto-${t}"><div class="track">${skeletonRow()}</div></div></section>`;
   }
   const fillNew = () => {
-    const secs = [['', $('#new-rel')], ['movie', $('#new-rel-movie')], ['tv', $('#new-rel-tv')]].filter(([, sec]) => sec);
+    const secs = [['movie', $('#new-rel-movie')], ['tv', $('#new-rel-tv')]].filter(([, sec]) => sec);
     if (!secs.length) return;
     newReleases().then((all) => {
       for (const [t, sec] of secs) {
         if (!sec.isConnected) continue;
-        const list = t ? all.filter((x) => x.type === t) : all;
+        const list = all.filter((x) => x.type === t);
         if (!list.length) { sec.remove(); continue; }
         // The whole past month, newest first, slowly scrolling like Coming up.
         sec.querySelector('.track').innerHTML = list.map(releaseCard).join('');
@@ -599,8 +602,7 @@ function renderHome() {
 
   const upNextCard = (it) => `<a class="sug" href="#/title/${it.type}/${it.id}">${cover(it, '', 'w342')}<span class="t">${esc(it.title)}</span><span class="why">${esc(typeTxt(it))}${runTag(it)}</span>${genreLine(it)}</a>`;
   if (watchlist.length) {
-    if (mixed) body += '<div class="section-h">Up next <a href="#/library">Library ›</a></div>' + `<div class="shelf-scroll">${watchlist.map(upNextCard).join('')}</div>`;
-    // Your Watchlist split into movies only and shows only.
+    // Your Watchlist (already narrowed to the toggle's type).
     for (const [t, label] of [['movie', 'Movies up next'], ['tv', 'Shows up next']]) {
       const part = watchlist.filter((it) => it.type === t);
       if (part.length && want(t)) body += `<div class="section-h">${label} <a href="#/library">Library ›</a></div><div class="shelf-scroll">${part.map(upNextCard).join('')}</div>`;
@@ -2205,7 +2207,8 @@ async function startup() {
   } else if (sync.isSignedIn()) sync.preload();
   if (store.getSettings().tmdbKey) {
     const needsInfo = store.listItems().some((i) => i.type === 'tv' && i.followed && store.getShowInfo(i.id)?.last === undefined);
-    try { await checkUpdates({ force: needsInfo }); } catch (e) { console.warn('Update check failed', e); }
+    // Pull down to refresh reloads the page, so a reload does the full check the old Refresh button did.
+    try { await checkUpdates({ force: needsInfo || refreshed }); } catch (e) { console.warn('Update check failed', e); }
   }
 }
 window.addEventListener('online', () => { if (sync.isSignedIn()) sync.syncNow().catch(() => {}); });
