@@ -7,7 +7,7 @@ import * as sync from './sync.js';
 import { makeLocalFolder } from './localfolder.js';
 import { readZip, parseTrakt, summarize } from './trakt.js';
 
-const APP_VERSION = '0.9.27';
+const APP_VERSION = '0.9.28';
 const $id = (id) => document.getElementById(id);
 const topEl = $id('top');
 const bodyEl = $id('body');
@@ -698,9 +698,10 @@ const EXTRA_GENRES = [
   ['Stand-Up Comedy', ['stand-up comedy']], ['Musical', ['musical']], ['Coming of Age', ['coming of age']], ['High School', ['high school']],
   ['Medical', ['medical drama', 'hospital']], ['Legal', ['legal drama', 'courtroom']], ['Political', ['politics', 'political thriller']], ['Christmas', ['christmas']],
   ['Religious', ['religion', 'christianity', 'faith', 'bible']], ['Spiritual', ['spirituality', 'spiritual']],
+  ['Metaphysical', ['metaphysics', 'metaphysical', 'existentialism', 'consciousness', 'reincarnation', 'afterlife']],
   ['Dinosaurs', ['dinosaur']], ['Cooking', ['cooking']], ['Miniseries', ['miniseries']], ['Film Noir', ['film noir', 'neo-noir']],
 ];
-const GENRE_VER = 3; // bump when EXTRA_GENRES changes so phones look the new ones up
+const GENRE_VER = 4; // bump when EXTRA_GENRES changes so phones look the new ones up
 let genreRetryAt = 0;
 async function extraGenres() {
   let failed = false;
