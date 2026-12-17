@@ -217,6 +217,7 @@ section[data-row]:first-child .section-h{margin-top:10px}
 .progress{margin-top:4px}
 .prog-line{display:flex;justify-content:space-between;font:600 11.5px var(--body);color:var(--ink)}
 .prog-line span:last-child{color:var(--muted);font-variant-numeric:tabular-nums}
+.season-count{display:block;margin-top:4px;font:600 12.5px var(--body);color:var(--ink)}
 .prog-sub{font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums}
 .card .progress{margin:0}
 
