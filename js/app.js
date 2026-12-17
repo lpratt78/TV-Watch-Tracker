@@ -7,7 +7,7 @@ import * as sync from './sync.js';
 import { makeLocalFolder } from './localfolder.js';
 import { readZip, parseTrakt, summarize } from './trakt.js';
 
-const APP_VERSION = '0.9.28';
+const APP_VERSION = '0.9.29';
 const $id = (id) => document.getElementById(id);
 const topEl = $id('top');
 const bodyEl = $id('body');
@@ -126,6 +126,14 @@ const statusTag = (s) => `<span class="status"><span class="dot" style="backgrou
 // Episode progress for a show in the library.
 // seen/aired count the whole series; season is the one you're on now.
 const realEps = (it) => (it?.eps || []).filter((c) => !c.startsWith('0x'));
+// Seasons of a show that are out (at least one episode aired). Falls back to listed seasons.
+function seasonCount(id) {
+  const info = store.getShowInfo(id);
+  if (!info) return 0;
+  const all = Object.values(info.seasons);
+  return all.filter((x) => x.aired).length || all.filter((x) => x.count).length;
+}
+const seasonsTxt = (n) => `${n} Season${n === 1 ? '' : 's'}`;
 function showProgress(it) {
   if (!it || it.type !== 'tv') return null;
   const info = store.getShowInfo(it.id);
@@ -158,7 +166,7 @@ const bar = (a, b) => `<span class="prog" role="progressbar" aria-valuemin="0" a
 function progressHtml(it) {
   const p = showProgress(it);
   if (!p || !p.aired) return '';
-  return `<div class="progress">${p.season ? `<div class="prog-line"><span>Season ${p.season.n}</span><span>${p.season.seen} of ${p.season.aired}</span></div>${bar(p.season.seen, p.season.aired)}` : bar(p.seen, p.aired)}
+  return `<div class="progress">${p.season ? `<div class="prog-line"><span>Season ${p.season.n}${seasonCount(it.id) >= p.season.n ? ` of ${seasonCount(it.id)}` : ''}</span><span>${p.season.seen} of ${p.season.aired}</span></div>${bar(p.season.seen, p.season.aired)}` : bar(p.seen, p.aired)}
     <div class="prog-sub"><span>${p.seen} of ${p.aired} watched · ${p.left ? `${p.left} left` : 'all caught up'}</span>${p.left && p.mins ? `<span class="time-left">${fmtTime(p.mins)} left</span>` : ''}</div></div>`;
 }
 const CHECK_SVG = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 8.4l2.6 2.6L12 5.4" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -825,6 +833,7 @@ function libRow(it) {
     <span class="title">${esc(it.title)}</span><span class="author">${esc(typeTxt(it))}${runTag(it)}</span>
     ${it.rating ? stars(it.rating) : ''}
     ${it.type === 'tv' && it.status !== 'watchlist' ? progressHtml(it) : ''}
+    ${it.type === 'tv' && (it.status === 'watchlist' || !showProgress(it)?.season) && seasonCount(it.id) ? `<span class="season-count">${seasonsTxt(seasonCount(it.id))}</span>` : ''}
     ${it.status === 'watched' && it.watchedAt ? `<span class="series">Watched ${new Date(it.watchedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}</span>` : ''}
     ${current.name === 'service' && current.args[0] === NONE_SVC ? whereLine(it) : ''}
     ${it.followed ? indicators(it.type, it.id) : ''}</div>${pctHtml(it)}</a>`;
