@@ -24,6 +24,8 @@ export const HA = (() => {
   return {
     /* true when running inside the Home Assistant card */
     ready() { return ready ||= inFrame ? ask("hello", {}, 2500).then(() => true, () => false) : Promise.resolve(false); },
+    /* the address Home Assistant is open at, once it has answered */
+    origin: () => origin || "",
     /* the saved text, or null if nothing is saved yet */
     async load() { return (await ask("load")).data; },
     async save(text) { await ask("save", { data: text }, 120000); },

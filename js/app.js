@@ -4,10 +4,12 @@ import * as store from './store.js';
 import * as T from './tmdb.js';
 import { checkUpdates, unseenCount, daysUntil } from './updates.js';
 import * as sync from './sync.js';
+import { Hub } from './hahub.js';
+import { HA } from './habridge.js';
 import { makeLocalFolder } from './localfolder.js';
 import { readZip, parseTrakt, summarize } from './trakt.js';
 
-const APP_VERSION = '0.9.29';
+const APP_VERSION = '0.9.30';
 const $id = (id) => document.getElementById(id);
 const topEl = $id('top');
 const bodyEl = $id('body');
@@ -324,7 +326,7 @@ window.addEventListener('hashchange', route);
 const actions = {
   retry: () => redraw(),
   back: () => { if (history.length > 1) history.back(); else location.hash = '#/home'; },
-  // Top-right button: sync with Google Drive (if signed in), then check for new seasons and releases.
+  // Top-right button: sync (if connected), then check for new seasons and releases.
   refresh: async (el) => {
     el.disabled = true;
     let synced = false;
@@ -1937,12 +1939,14 @@ Object.assign(actions, {
   'sign-in': async () => { try { await sync.signIn(); await sync.syncNow(); toast('Signed in. Your lists are backed up.'); } catch (e) { toast(e.message, 4000); } redraw(); },
   'sync-now': async () => { try { await sync.syncNow({ interactive: true }); toast('Synced'); } catch (e) { toast(e.message, 4000); } redraw(); },
   'sign-out': () => { sync.signOut(); redraw(); },
-  'ha-save': async () => { try { await sync.haSaveLocal(); toast('Saved to the S: drive'); } catch (e) { toast(e.message, 4000); } redraw(); },
   'ha-restore': async () => {
     if (!haRestoreArmed) { haRestoreArmed = true; redraw(); setTimeout(() => { haRestoreArmed = false; }, 8000); return; }
     haRestoreArmed = false;
-    try { await sync.haRestore(); toast('Restored from the S: drive'); } catch (e) { toast(e.message, 4000); } redraw();
+    try { await sync.sharedRestore(); toast('This device now matches the shared list'); } catch (e) { toast(e.message, 4000); } redraw();
   },
+  // The installed app signs in on Home Assistant's own page, which sends you back here.
+  'hub-in': () => { try { Hub.signIn($('#hub-url')?.value); } catch (e) { toast(e.message, 4000); } },
+  'hub-out': () => { sync.hubSignOut(); toast('Signed out. Your lists stay on this device.'); redraw(); },
   // Inside Home Assistant: hand the backup file to the phone's share sheet (pick Drive there).
   'drive-share': () => {
     const file = new File([store.exportJSON()], `movie-show-tracker-${localDay()}.json`, { type: 'application/json' });
@@ -1967,25 +1971,29 @@ Object.assign(actions, {
 const framed = (() => { try { return window.top !== window; } catch { return true; } })();
 
 // ---------- Backup & sync card (the same card in Movie Tracker, Weekly Budget and Book Tracker) ----------
-// Three ways to keep a copy: the S: drive (shared through Home Assistant), Google Drive, and a folder on this device.
+// The S: drive holds the one shared list (through Home Assistant). Google Drive and a folder on this device hold separate backups.
 const folder = makeLocalFolder({ key: 'movie-tracker', fileName: 'movie-show-tracker-backup.json', datedName: `movie-show-tracker-${localDay()}.json`, framed });
 folder.ready().then(() => { if (current.name === 'me' && folder.folderName()) redraw(); });
 const SDRIVE_KEY = 'wt.showSDrive';
-// Show the S: drive section? Until you choose, it shows inside Home Assistant and hides everywhere else.
-function showSDrive() { try { const v = localStorage.getItem(SDRIVE_KEY); if (v !== null) return v === '1'; } catch { /* ignore */ } return sync.haMode(); }
+function showSDrive() { try { return localStorage.getItem(SDRIVE_KEY) !== '0'; } catch { return true; } }
 let driveRestoreArmed = false, driveBusy = '', driveMsg = null;
 const bsTime = (t) => new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 function backupCard(s, st) {
-  const ha = sync.haMode(), sd = showSDrive(), gOauth = !framed;
+  const ha = sync.haMode(), sd = showSDrive(), gOauth = !framed, on = sync.isShared();
+  const here = ha ? HA.origin() : '';
   const sdrive = !sd ? '' : `<div class="bs-sec">
-      <div class="bs-head"><b>S: drive</b><span class="bs-tag">${ha ? 'Shared' : 'Home Assistant only'}</span></div>
-      <p class="author">${ha ? 'Shared with everyone who uses this app in Home Assistant (AppBackups\\movie-tracker.json). It syncs when the app opens, when you come back to it, and a few seconds after changes. Both people\'s changes are kept.'
-        : 'Works when the app is opened from the Home Assistant dashboard. Open it there to sync.'}</p>
-      <button class="primary" data-a="sync-now" ${ha ? '' : 'disabled'}>⟳ Sync now</button>
-      ${ha ? `<p class="muted-note" id="sync-line">${esc(syncLine(st))}</p>` : ''}
-      <div class="btn-pair"><button class="ghost-btn" data-a="ha-save" ${ha ? '' : 'disabled'}>Save to S: drive</button><button class="ghost-btn" data-a="ha-restore" ${ha ? '' : 'disabled'}>${haRestoreArmed ? 'Tap again to replace' : 'Restore from S: drive'}</button></div>
-      <p class="muted-note">Save replaces the shared copy with this device's lists. Restore replaces this device's lists with the shared copy.</p></div>`;
-  const signedIn = gOauth && !ha && sync.isSignedIn();
+      <div class="bs-head"><b>Shared list (S: drive)</b>${ha ? '<span class="bs-tag">Connected</span>' : on ? '<button class="text-btn" data-a="hub-out">Sign out</button>' : ''}</div>
+      ${on ? `<p class="author">One list for everyone, kept on the S: drive. Changes go out right away, and changes from other phones show up within a minute while the app is open. The office PC needs to be on.</p>
+      <button class="primary" data-a="sync-now">⟳ Sync now</button>
+      <p class="muted-note" id="sync-line">${esc(syncLine(st))}</p>
+      <div class="btn-pair"><button class="ghost-btn" data-a="ha-restore">${haRestoreArmed ? 'Tap again to replace' : 'Replace this device\'s list with the shared one'}</button></div>
+      ${/^https:.*\.ui\.nabu\.casa$/.test(here) ? `<p class="muted-note">To connect the installed app, use this address: <b style="user-select:all;overflow-wrap:anywhere">${esc(here)}</b></p>` : ''}`
+      : framed ? '<p class="author">Home Assistant isn\'t answering. Close this page and open it from the dashboard again.</p>'
+      : `<p class="author">Sign in to Home Assistant once to share one list with the other phones and the dashboard. Titles already on this device are added to the shared list. Your sign-in stays on this device.</p>
+      <input id="hub-url" class="bs-input" type="url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(Hub.address())}" placeholder="https://….ui.nabu.casa" aria-label="Home Assistant address">
+      <button class="primary" data-a="hub-in">Sign in to Home Assistant</button>
+      <p class="muted-note">The address is in Home Assistant under Settings › Home Assistant Cloud.</p>`}</div>`;
+  const signedIn = gOauth && !on && sync.googleOn();
   const gNote = !gOauth ? 'Save opens your phone\'s share menu: pick <b>Drive</b>. Restore opens the file picker: go to <b>Google Drive</b> and open your backup.'
     : 'Kept in a private app folder in your Google Drive, so your lists can follow you between phone and PC. The first time, Google asks which account to use.';
   const gLine = driveBusy ? driveBusy : driveMsg ? driveMsg.t : signedIn ? syncLine(st) : '';
@@ -1994,16 +2002,16 @@ function backupCard(s, st) {
       <p class="author">${gNote}</p>
       ${gOauth && !store.builtIn.google ? `<div class="name-edit" style="margin-bottom:8px"><input id="gcid" value="${esc(s.googleClientId)}" placeholder="OAuth client ID" style="width:100%"><button class="text-btn" id="save-gcid">Save</button></div>` : ''}
       <div class="btn-pair"><button class="ghost-btn" data-a="g-save" ${gOauth && !s.googleClientId ? 'disabled' : ''}>Save to Google Drive</button><button class="ghost-btn" data-a="g-restore" ${gOauth && !s.googleClientId ? 'disabled' : ''}>${driveRestoreArmed ? 'Tap again to replace' : 'Restore from Google Drive'}</button></div>
-      <p class="muted-note${driveMsg && driveMsg.err ? ' bs-err' : ''}" id="g-line">${gOauth ? esc(gLine) || 'Save replaces the copy in Google Drive with this device\'s lists. Restore replaces this device\'s lists with that copy.' : 'Restore adds what\'s in the backup to the lists on this device.'}</p></div>`;
+      <p class="muted-note${driveMsg && driveMsg.err ? ' bs-err' : ''}" id="g-line">${gOauth ? esc(gLine) || 'Save replaces the copy in Google Drive with this device\'s lists. Restore replaces your lists with that copy' + (on ? ', for everyone on the shared list.' : '.') : 'Restore adds what\'s in the backup to the lists on this device.'}</p></div>`;
   const fname = folder.folderName();
   const local = `<div class="bs-sec">
-      <div class="bs-head"><b>This device</b>${folder.canPick() ? `<button class="text-btn" data-a="folder-pick">${fname ? 'Change folder' : 'Choose folder'}</button>` : ''}</div>
-      <p class="author">${folder.canPick() ? (fname ? `Saves <b>movie-show-tracker-backup.json</b> in your <b>${esc(fname)}</b> folder.` : 'Choose a folder on this computer to keep your backup in, or pick where to save each time.')
+      <div class="bs-head"><b>This device or an external drive</b>${folder.canPick() ? `<button class="text-btn" data-a="folder-pick">${fname ? 'Change folder' : 'Choose folder'}</button>` : ''}</div>
+      <p class="author">${folder.canPick() ? (fname ? `Saves <b>movie-show-tracker-backup.json</b> in your <b>${esc(fname)}</b> folder.` : 'Choose a folder, such as one on an external hard drive, or pick where to save each time.')
         : 'Save asks where to put the backup file (on iPhone, pick <b>Save to Files</b> and choose a folder). Restore lets you open it from any folder.'}</p>
       <div class="btn-pair"><button class="ghost-btn" data-a="folder-save">${fname ? 'Save to folder' : 'Save a backup file'}</button><button class="ghost-btn" data-a="folder-restore">${fname ? 'Restore from folder' : 'Restore from a backup file'}</button></div>
-      <p class="muted-note">Restore adds what's in the backup to the lists on this device.</p></div>`;
+      <p class="muted-note">Restore adds what's in the backup to ${on ? 'the shared list' : 'the lists on this device'}.</p></div>`;
   return `<div class="card bs-card"><h3>Backup &amp; sync</h3>
-      <div class="toggle-row bs-toggle"><div>Show S: drive<small>For syncing with your household through Home Assistant. Turn off if you don't use it.</small></div><button class="switch" role="switch" aria-checked="${sd}" aria-label="Show S: drive" data-a="sdrive-toggle"></button></div>
+      <div class="toggle-row bs-toggle"><div>Show shared list<small>Keeps every phone on the same list through Home Assistant. Turning this off only hides it.</small></div><button class="switch" role="switch" aria-checked="${sd}" aria-label="Show shared list" data-a="sdrive-toggle"></button></div>
       ${sdrive}${google}${local}</div>`;
 }
 const gWork = async (label, fn) => {
@@ -2040,7 +2048,7 @@ function syncLine(st) {
   const when = st.lastSync ? `Last synced ${new Date(st.lastSync).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}` : 'Not synced yet';
   if (st.status === 'syncing') return 'Syncing…';
   if (st.status === 'error') return `Sync failed: ${st.error}. ${when}.`;
-  if (st.status === 'needs-signin') return `Google sign-in expired. Tap Sync now to sign in again. ${when}.`;
+  if (st.status === 'needs-signin') return `${sync.isShared() ? 'Home Assistant' : 'Google'} sign-in expired. Tap Sync now to sign in again. ${when}.`;
   if (st.status === 'offline') return `Offline. Changes will sync when you're back online. ${when}.`;
   return when + '.';
 }
@@ -2181,7 +2189,7 @@ function renderAbout() {
     <div class="card"><h3>Streaming info from JustWatch</h3>
       <p>Where-to-watch information is provided by <a href="https://www.justwatch.com" target="_blank" rel="noopener">JustWatch</a>, delivered through TMDB's watch provider data.</p>
       <p class="author" style="margin:0">Availability changes often and can differ by region.</p></div>
-    <div class="card"><h3>Your data</h3><p class="author" style="margin:0">Your lists live on this device. If you sign in with Google, a copy is kept in a hidden app folder in your own Google Drive that only this app can see. Nothing is sent anywhere else.</p></div>`,
+    <div class="card"><h3>Your data</h3><p class="author" style="margin:0">Your lists live on this device. If you connect the shared list, a copy is kept on your own S: drive through Home Assistant. If you sign in with Google, a copy is kept in a hidden app folder in your own Google Drive that only this app can see. Nothing is sent anywhere else.</p></div>`,
   };
 }
 
@@ -2204,8 +2212,13 @@ async function startup() {
   try { refreshed = performance.getEntriesByType('navigation')[0]?.type === 'reload'; } catch { /* ignore */ }
   if (!refreshed && performance.navigation) refreshed = performance.navigation.type === 1;
   if (!updating && !refreshed && location.hash !== '#/home') history.replaceState(null, '', '#/home');
+  const hubBack = Hub.takeReturn();
   await route();
   await sync.initHA();
+  if (hubBack) {
+    try { await Hub.finish(hubBack); await sync.syncNow(); toast('Connected. Your lists are shared now.'); } catch (e) { toast(`Couldn't connect: ${e.message}`, 5000); }
+    redraw();
+  }
   const googleBack = sync.takeRedirectResult();
   if (googleBack === 'ok') {
     try { await sync.syncNow(); toast('Signed in. Your lists are backed up.'); } catch (e) { toast(`Sync failed: ${e.message}`, 4000); }
@@ -2225,7 +2238,7 @@ window.addEventListener('online', () => { if (sync.isSignedIn()) sync.syncNow().
 // Coming back after 30 minutes or more away also starts on Overview (phones keep the app open in the background).
 let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
+  if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); sync.flushSync(); return; }
   if (hiddenAt && Date.now() - hiddenAt > 30 * 60e3 && location.hash !== '#/home') location.hash = '#/home';
   hiddenAt = 0;
   if (sync.isSignedIn() && sync.hasValidToken()) sync.syncNow().catch(() => {});
