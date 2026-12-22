@@ -1,5 +1,5 @@
 // Local storage for settings, the user's library, and cached updates.
-// The library is the part that syncs to Google Drive.
+// The library is the part that syncs.
 
 const SETTINGS_KEY = 'wt.settings';
 const LIBRARY_KEY = 'wt.library';
@@ -274,32 +274,100 @@ export function markUpdatesSeen(keys) {
   if (changed) { lib.updatedAt = Date.now(); setLibrary(lib); }
 }
 
-// Merge two libraries: per-item last-write-wins, union of seen updates.
-export function mergeLibraries(a, b) {
+// Same content, whatever order the fields are in.
+const stable = (v) => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((n) => [n, x[n]])) : x));
+export const same = (a, b) => stable(a) === stable(b);
+// The later edit. On a tie, every device must pick the same one, or two phones would keep undoing each other.
+const newer = (x, y) => {
+  const d = (x.updatedAt || 0) - (y.updatedAt || 0);
+  return d ? (d > 0 ? x : y) : (stable(x) >= stable(y) ? x : y);
+};
+// Both sides added to or removed from the same list since `z`: keep every add and every removal.
+const mergeSet = (x = [], y = [], z = []) => [...new Set([...x, ...y])].filter((v) => (z.includes(v) ? x.includes(v) && y.includes(v) : true)).sort();
+// Two people changed the same title since the last sync (z): keep both changes, and the later one where they clash.
+function mergeItem(x, y, z) {
+  const win = newer(x, y);
+  const out = {};
+  for (const f of new Set([...Object.keys(x), ...Object.keys(y)])) {
+    const v = same(x[f], y[f]) ? x[f]
+      : f === 'eps' || f === 'lists' ? mergeSet(x[f], y[f], z[f])
+      : same(x[f], z[f]) ? y[f] : same(y[f], z[f]) ? x[f] : win[f];
+    if (v !== undefined) out[f] = v;
+  }
+  out.updatedAt = Math.max(x.updatedAt || 0, y.updatedAt || 0) + 1;
+  return out;
+}
+
+// Merge two libraries: the later edit of each title wins, and seen updates are combined.
+// `base` is what this device last synced, used to tell when both sides changed the same title.
+export function mergeLibraries(a, b, base = null) {
   const out = emptyLibrary();
   const keys = new Set([...Object.keys(a.items || {}), ...Object.keys(b.items || {})]);
   for (const k of keys) {
     const x = a.items?.[k];
     const y = b.items?.[k];
-    let win = !x ? y : !y ? x : (y.updatedAt > x.updatedAt ? y : x);
+    if (!x || !y || same(x, y)) { out.items[k] = x || y; continue; }
+    const z = base?.items?.[k];
+    if (z && !x.deleted && !y.deleted && !z.deleted && !same(x, z) && !same(y, z)) { out.items[k] = mergeItem(x, y, z); continue; }
+    let win = newer(x, y);
     // A copy without episode detail (from an older version of the app) must not wipe out watched episodes.
+    // An empty list is different: that means every episode was unchecked.
     const other = win === x ? y : x;
-    if (win && other && !win.deleted && !other.deleted && !win.eps?.length && other.eps?.length) win = { ...win, eps: other.eps };
+    if (!win.deleted && !other.deleted && !win.eps && other.eps?.length) win = { ...win, eps: other.eps };
     out.items[k] = win;
   }
-  out.seenUpdates = { ...(b.seenUpdates || {}), ...(a.seenUpdates || {}) };
+  for (const s of [a.seenUpdates || {}, b.seenUpdates || {}]) for (const [k, ts] of Object.entries(s)) out.seenUpdates[k] = Math.max(out.seenUpdates[k] || 0, ts);
   for (const k of new Set([...Object.keys(a.listDefs || {}), ...Object.keys(b.listDefs || {})])) {
     const x = a.listDefs?.[k], y = b.listDefs?.[k];
-    out.listDefs[k] = !x ? y : !y ? x : (y.updatedAt > x.updatedAt ? y : x);
+    out.listDefs[k] = !x || !y ? x || y : newer(x, y);
   }
   const oa = a.listOrder, ob = b.listOrder;
-  if (oa || ob) out.listOrder = !oa ? ob : !ob ? oa : (ob.updatedAt > oa.updatedAt ? ob : oa);
+  if (oa || ob) out.listOrder = !oa || !ob ? oa || ob : newer(oa, ob);
   // Drop seen markers and tombstones older than 180 days to keep the file small.
   const cutoff = Date.now() - 180 * 864e5;
   for (const [k, ts] of Object.entries(out.seenUpdates)) if (ts < cutoff) delete out.seenUpdates[k];
   for (const [k, it] of Object.entries(out.items)) if (it.deleted && it.updatedAt < cutoff) delete out.items[k];
   out.updatedAt = Math.max(a.updatedAt || 0, b.updatedAt || 0);
   return out;
+}
+
+// What this device last synced with the shared copy.
+const BASE_KEY = 'wt.base';
+const SENT_KEY = 'wt.sent';
+export function setBase(lib) {
+  localStorage.removeItem(SENT_KEY);
+  if (lib) write(BASE_KEY, lib); else localStorage.removeItem(BASE_KEY);
+}
+// A save only counts as synced once it's seen in the shared copy: another phone saving at the same moment can replace it.
+// So what was sent is noted here, and each title moves into the base when the shared copy shows it arrived.
+export const setSent = (lib) => write(SENT_KEY, lib);
+export function confirmBase(remote) {
+  const base = read(BASE_KEY, null), sent = read(SENT_KEY, null);
+  if (!sent) return base;
+  const items = { ...(base?.items || {}) };
+  for (const [k, v] of Object.entries(sent.items || {})) if (same(v, remote.items?.[k])) items[k] = v;
+  const next = { ...sent, items };
+  setBase(next);
+  return next;
+}
+
+// Go back to a backup exactly. The changes are stamped as new, so syncing carries them to the other phones
+// instead of undoing the restore.
+export function replaceLibrary(incoming) {
+  if (!incoming || typeof incoming.items !== 'object') throw new Error('Not a Movie & Show Tracker backup file');
+  const cur = getLibrary(), now = Date.now();
+  const swap = (have = {}, want = {}, gone) => {
+    const out = {};
+    for (const [k, v] of Object.entries(want)) out[k] = have[k] && same(have[k], v) ? v : { ...v, updatedAt: now };
+    for (const [k, v] of Object.entries(have)) if (!want[k]) out[k] = v.deleted ? v : gone(v);
+    return out;
+  };
+  setLibrary({
+    ...emptyLibrary(), ...incoming, updatedAt: now,
+    items: swap(cur.items, incoming.items, (v) => ({ key: v.key, id: v.id, type: v.type, deleted: true, updatedAt: now })),
+    listDefs: swap(cur.listDefs, incoming.listDefs, (v) => ({ ...v, deleted: true, updatedAt: now })),
+    ...(incoming.listOrder ? { listOrder: { ...incoming.listOrder, updatedAt: now } } : {}),
+  });
 }
 
 // ---- Updates cache ----
@@ -323,5 +391,8 @@ export function exportJSON() {
 export function importJSON(text) {
   const incoming = JSON.parse(text);
   if (!incoming || typeof incoming.items !== 'object') throw new Error('Not a Movie & Show Tracker backup file');
-  setLibrary(mergeLibraries(getLibrary(), incoming));
+  const cur = getLibrary(), now = Date.now();
+  // Titles and lists you deleted since the backup come back.
+  const revive = (have = {}, want = {}) => Object.fromEntries(Object.entries(want).map(([k, v]) => [k, have[k]?.deleted && !v.deleted ? { ...v, updatedAt: now } : v]));
+  setLibrary(mergeLibraries(cur, { ...incoming, items: revive(cur.items, incoming.items), listDefs: revive(cur.listDefs, incoming.listDefs) }));
 }

@@ -1,6 +1,7 @@
-// Google Drive sync using the hidden appDataFolder (scope: drive.appdata).
+// Sync: the shared copy on the S: drive (through Home Assistant), or Google Drive using the hidden appDataFolder (scope: drive.appdata).
 // The app only ever sees its own file; it cannot read anything else in Drive.
-import { getSettings, saveSettings, getLibrary, setLibrary, mergeLibraries, emit } from './store.js';
+import { getSettings, saveSettings, getLibrary, setLibrary, replaceLibrary, mergeLibraries, confirmBase, setBase, setSent, same, emit } from './store.js';
+import { Hub } from './hahub.js';
 import { HA } from './habridge.js';
 
 const SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
@@ -89,20 +90,31 @@ export function signOut() {
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(FILE_ID_KEY);
   saveSettings({ autoSync: false });
-  setState({ status: 'off', error: null });
+  if (!isShared()) setState({ status: 'off', error: null });
 }
 
-// Inside the Home Assistant dashboard, lists sync through S:\AppBackups\movie-tracker.json (shared by everyone who uses it there).
+// The shared copy, S:\AppBackups\movie-tracker.json, is the one central place for everyone's phones.
+// Inside the Home Assistant dashboard the card passes it along; the installed app signs in to Home Assistant itself.
 let haOn = false;
 export const haMode = () => haOn;
-export async function initHA() { haOn = await HA.ready(); if (haOn && state.status === 'off') setState({ status: 'idle' }); return haOn; }
-// Put this device's lists on S: as they are (replaces the shared copy).
-export async function haSaveLocal() { await HA.save(JSON.stringify(getLibrary())); const now = Date.now(); localStorage.setItem('wt.lastSync', String(now)); setState({ status: 'ok', lastSync: now }); }
-// Replace this device's lists with the shared copy on S:.
-export async function haRestore() { const t = await HA.load(); if (!t) throw new Error('Nothing has been saved to the S: drive yet.'); setLibrary(JSON.parse(t)); const now = Date.now(); localStorage.setItem('wt.lastSync', String(now)); setState({ status: 'ok', lastSync: now }); }
+export async function initHA() { haOn = await HA.ready(); if ((haOn || Hub.linked()) && state.status === 'off') setState({ status: 'idle' }); return haOn; }
+const shared = () => (haOn ? HA : Hub.linked() ? Hub : null);
+export const isShared = () => !!shared();
+export const googleOn = () => !!getSettings().autoSync;
+export function hubSignOut() { Hub.signOut(); setBase(null); setState({ status: 'off', error: null }); }
+// Replace this device's lists with the shared copy.
+export async function sharedRestore() {
+  const t = await shared().load();
+  if (!t) throw new Error('Nothing has been saved to the S: drive yet.');
+  const lib = JSON.parse(t);
+  apply(lib); setBase(lib); markSynced();
+}
+// Put synced lists on this device without that counting as a new change to sync.
+let applying = false;
+function apply(lib, opts) { applying = true; try { setLibrary(lib, opts); } finally { applying = false; } }
 
-export const isSignedIn = () => haOn || !!getSettings().autoSync;
-export const hasValidToken = () => haOn || !!savedToken();
+export const isSignedIn = () => isShared() || googleOn();
+export const hasValidToken = () => (haOn ? true : Hub.linked() ? Hub.signedIn() : !!savedToken());
 
 async function api(token, url, opts = {}) {
   const res = await fetch(url, { ...opts, headers: { authorization: `Bearer ${token}`, ...(opts.headers || {}) } });
@@ -153,7 +165,7 @@ async function upload(token, id, data) {
   return newId;
 }
 
-// Google Drive Save and Restore buttons (outside Home Assistant). They work like the S: drive buttons:
+// Google Drive Save and Restore buttons (outside Home Assistant):
 // Save replaces the copy in Drive with this device's lists, Restore replaces this device's lists with the copy in Drive.
 async function driveToken() { return savedToken() || await signIn(); }
 function markSynced() { const now = Date.now(); localStorage.setItem('wt.lastSync', String(now)); setState({ status: 'ok', lastSync: now, error: null }); }
@@ -162,15 +174,15 @@ export async function driveSaveLocal() {
   let id = await findFile(token);
   if (id && !(await download(token, id))) id = await findFile(token);
   await upload(token, id, getLibrary());
-  markSynced();
+  if (!isShared()) markSynced();
 }
 export async function driveRestore() {
   const token = await driveToken();
   const id = await findFile(token);
   const remote = id ? await download(token, id) : null;
   if (!remote) throw new Error('Nothing has been saved to Google Drive yet. Tap Save to Google Drive first.');
-  setLibrary(remote);
-  markSynced();
+  replaceLibrary(remote);
+  if (!isShared()) markSynced();
 }
 
 let syncing = null;
@@ -178,21 +190,7 @@ let syncing = null;
 export function syncNow({ interactive = false } = {}) {
   if (syncing) return syncing;
   syncing = (async () => {
-    if (haOn) {
-      setState({ status: 'syncing', error: null });
-      try {
-        const text = await HA.load();
-        const remote = text ? JSON.parse(text) : null;
-        const local = getLibrary();
-        const merged = remote ? mergeLibraries(local, remote) : local;
-        setLibrary(merged, { silent: JSON.stringify(merged.items) === JSON.stringify(local.items) && JSON.stringify(merged.seenUpdates) === JSON.stringify(local.seenUpdates) });
-        if (!text || JSON.stringify(merged) !== text) await HA.save(JSON.stringify(merged));
-        const now = Date.now();
-        localStorage.setItem('wt.lastSync', String(now));
-        setState({ status: 'ok', lastSync: now });
-      } catch (e) { setState({ status: 'error', error: e.message }); throw e; }
-      return;
-    }
+    if (isShared()) return syncShared(interactive);
     if (!navigator.onLine) { setState({ status: 'offline' }); return; }
     let token = savedToken();
     if (!token) {
@@ -219,10 +217,47 @@ export function syncNow({ interactive = false } = {}) {
   return syncing;
 }
 
-// Debounced push after local edits.
-let timer = null;
-export function scheduleSync() {
-  if (!isSignedIn()) return;
-  clearTimeout(timer);
-  timer = setTimeout(() => { syncNow().catch(() => {}); }, 4000);
+async function syncShared(interactive) {
+  if (!haOn && !navigator.onLine) { setState({ status: 'offline' }); return; }
+  if (!haOn && !Hub.signedIn()) {
+    if (interactive) { Hub.signIn(); return new Promise(() => {}); } // leaves for Home Assistant's page
+    setState({ status: 'needs-signin' }); return;
+  }
+  setState({ status: 'syncing', error: null });
+  try {
+    const place = shared();
+    const text = await place.load();
+    const remote = text ? JSON.parse(text) : null;
+    // Read this device's lists only now, so a change made while loading is included.
+    const local = getLibrary();
+    const merged = remote ? mergeLibraries(local, remote, confirmBase(remote)) : local;
+    if (!same(merged, local)) apply(merged);
+    if (!remote || !same(merged, remote)) {
+      setSent(merged);
+      await place.save(JSON.stringify(merged));
+      // If the other phone saved at the same moment, one save replaced the other: look again shortly and put back what's missing.
+      clearTimeout(timer); timer = setTimeout(push, 5000);
+    } else setBase(merged);
+    markSynced();
+  } catch (e) {
+    setState({ status: e.code === 401 ? 'needs-signin' : 'error', error: e.message });
+    throw e;
+  }
 }
+
+// Push soon after local edits.
+let timer = null;
+function push() {
+  timer = null;
+  // A change made while a sync is running goes out right after it.
+  (syncing || Promise.resolve()).catch(() => {}).then(() => syncNow()).catch(() => {});
+}
+export function scheduleSync() {
+  if (applying || !isSignedIn()) return;
+  clearTimeout(timer);
+  timer = setTimeout(push, isShared() ? 1000 : 4000);
+}
+// Leaving the app: phones stop its timers, so send a waiting change right away.
+export function flushSync() { if (timer) { clearTimeout(timer); push(); } }
+// While the app is open, pick up the other phone's changes every minute.
+setInterval(() => { if (document.visibilityState === 'visible' && isShared() && hasValidToken()) syncNow().catch(() => {}); }, 60e3);
