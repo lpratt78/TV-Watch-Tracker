@@ -57,6 +57,7 @@ export function saveSettings(patch) {
 // Shape: { version: 1, updatedAt, items: { "tv:1399": Item }, seenUpdates: { key: ts } }
 // Item: { key, id, type: 'movie'|'tv', title, poster, year, status: 'watchlist'|'watching'|'watched',
 //         rating: 0-5, followed: bool, addedAt, updatedAt, deleted?,
+//         watchOn: name of the streaming service you watch it on ('' or missing = not set),
 //         lists: [list name], eps: ["1x3", ...] watched episodes (shows) }
 // lib.listDefs: { name: { createdAt, updatedAt, deleted? } } for lists you create and name.
 

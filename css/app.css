@@ -164,6 +164,7 @@ button.star{font-size:26px;cursor:pointer;padding:0 2px}
 .switch::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:left .15s}
 .switch[aria-checked="true"]{background:var(--accent)}
 .switch[aria-checked="true"]::after{left:19px}
+.watch-on{display:block;width:100%;max-width:340px;border:1px solid var(--line);background:var(--panel);color:var(--ink);font:500 16px var(--body);border-radius:9px;padding:9px 10px}
 .providers{display:flex;flex-wrap:wrap;gap:8px}
 .providers img{width:40px;height:40px;border-radius:9px;display:block}
 .pgroup{margin-bottom:8px}
@@ -395,6 +396,7 @@ section[data-home-row] .section-h{margin-top:18px}
 .genre-chips .chip{flex:none}
 .where-line{display:flex;flex-wrap:wrap;align-items:center;gap:4px;font-size:11.5px;color:var(--muted)}
 .where-chip{display:inline-flex;align-items:center;gap:4px;background:var(--grey-soft);color:var(--ink);border-radius:999px;padding:1px 7px 1px 2px;font-weight:600}
+.where-chip.plain{padding-left:7px}
 .where-chip img{width:16px;height:16px;border-radius:50%}
 .none-card{border-style:dashed}
 .svc-none-icon{width:44px;height:44px;border-radius:10px;flex:none;display:grid;place-items:center;background:var(--grey-soft);color:var(--muted);font:700 20px var(--display)}
