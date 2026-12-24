@@ -9,7 +9,7 @@ import { HA } from './habridge.js';
 import { makeLocalFolder } from './localfolder.js';
 import { readZip, parseTrakt, summarize } from './trakt.js';
 
-const APP_VERSION = '0.9.30';
+const APP_VERSION = '0.9.31';
 const $id = (id) => document.getElementById(id);
 const topEl = $id('top');
 const bodyEl = $id('body');
@@ -837,7 +837,7 @@ function libRow(it) {
     ${it.type === 'tv' && it.status !== 'watchlist' ? progressHtml(it) : ''}
     ${it.type === 'tv' && (it.status === 'watchlist' || !showProgress(it)?.season) && seasonCount(it.id) ? `<span class="season-count">${seasonsTxt(seasonCount(it.id))}</span>` : ''}
     ${it.status === 'watched' && it.watchedAt ? `<span class="series">Watched ${new Date(it.watchedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}</span>` : ''}
-    ${current.name === 'service' && current.args[0] === NONE_SVC ? whereLine(it) : ''}
+    ${it.watchOn ? watchOnLine(it) : current.name === 'service' && current.args[0] === NONE_SVC ? whereLine(it) : ''}
     ${it.followed ? indicators(it.type, it.id) : ''}</div>${pctHtml(it)}</a>`;
 }
 // Which services a title streams on (used on the "No selected services" screen).
@@ -847,6 +847,11 @@ function whereLine(it) {
   const svcs = whereServices();
   if (!w.s.length) return '<span class="where-line">Not streaming right now (rent or buy only)</span>';
   return `<span class="where-line">On ${w.s.map((k) => `<span class="where-chip">${svcs[k]?.logo ? `<img src="${esc(T.img(svcs[k].logo, 'w92'))}" alt="">` : ''}${esc(svcs[k]?.name || k)}</span>`).join('')}</span>`;
+}
+// The service you picked for a title on its page.
+function watchOnLine(it) {
+  const logo = svcLogo(it.watchOn);
+  return `<span class="where-line">Watching on <span class="where-chip${logo ? '' : ' plain'}">${logo ? `<img src="${esc(T.img(logo, 'w92'))}" alt="">` : ''}${esc(it.watchOn)}</span></span>`;
 }
 // Percent of the series watched, shown on the right of a show card.
 function pctHtml(it) {
@@ -1371,6 +1376,7 @@ async function renderTitle(r) {
   const id = Number(idStr);
   if (!['movie', 'tv'].includes(type) || !id) { location.hash = '#/home'; return {}; }
   const top = `<button class="icon-btn" data-a="back">‹ Back</button><h2>${type === 'tv' ? 'Show' : 'Movie'}</h2>`;
+  const svcList = Promise.all([allServices(), T.selectedServices()]).catch(() => null); // null when offline with no saved list
   const d = await T.details(type, id);
   if (type === 'tv') store.saveShowInfo(d);
   const t = remember(T.norm(d, type));
@@ -1388,7 +1394,7 @@ async function renderTitle(r) {
   const groups = [['flatrate', 'Stream'], ['free', 'Free'], ['ads', 'Free with ads'], ['rent', 'Rent'], ['buy', 'Buy']]
     .filter(([k]) => wp?.[k]?.length)
     .map(([k, label]) => `<div class="pgroup"><small>${label}</small><div class="providers">${wp[k].map((p) => `<a href="${esc(watchUrl(p.provider_name, t.title, wp.link))}" target="_blank" rel="noopener" title="Open in ${esc(p.provider_name)}"><img src="${esc(T.img(p.logo_path, 'w92'))}" alt="${esc(p.provider_name)}"></a>`).join('')}</div></div>`).join('');
-  const mainProv = ['flatrate', 'free', 'ads'].map((k) => wp?.[k]?.[0]).find(Boolean);
+  const streams = ['flatrate', 'free', 'ads'].flatMap((k) => wp?.[k] || []);
   const seasons = type === 'tv' ? (d.seasons || []).filter((s) => s.season_number > 0) : [];
   const nextEp = d.next_episode_to_air;
   const cast = (d.credits?.cast || []).slice(0, 15);
@@ -1396,6 +1402,12 @@ async function renderTitle(r) {
   const base = { id, type, title: t.title, poster: t.poster, year: t.year };
   const it = store.getItem(type, id);
   const trailer = pickTrailer(d.videos?.results);
+  // The service you picked comes first on the Watch button, even if TMDB doesn't list the title there.
+  const picked = it?.watchOn || '';
+  const mainProv = picked
+    ? { provider_name: picked, logo_path: streams.find((p) => serviceKey(p.provider_name) === serviceKey(picked))?.logo_path || svcLogo(picked) }
+    : streams[0];
+  const svcOptions = watchOnOptions(picked, streams, await svcList);
 
   // Actions for this title page.
   Object.assign(actions, {
@@ -1444,6 +1456,8 @@ async function renderTitle(r) {
     <div class="status-pick">${Object.entries(STATUS).map(([k, s]) => `<button data-a="set-status" data-v="${k}" aria-pressed="${it?.status === k}"><span class="dot" style="background:${s.color}"></span>${s.name}</button>`).join('')}</div>
     <div class="label">Your rating</div>
     <div>${[1, 2, 3, 4, 5].map((n) => `<button class="star ${(it?.rating || 0) >= n ? 'on' : ''}" data-a="rate" data-v="${n}" aria-label="${n} star${n > 1 ? 's' : ''}">★</button>`).join('')}</div>
+    <label class="label" for="watch-on" style="display:block">Where you watch it</label>
+    <select id="watch-on" class="watch-on">${svcOptions}</select>
     <div class="label">Lists</div>${listChips}
     ${it ? `<div class="toggle-row" style="margin-top:12px"><div>Follow updates<small>${type === 'tv' ? 'New seasons and episodes show up in Alerts.' : 'The release date shows up in Alerts.'}</small></div><button class="switch" role="switch" aria-checked="${!!it.followed}" aria-label="Follow updates" data-a="follow"></button></div>` : ''}
 
@@ -1464,14 +1478,39 @@ async function renderTitle(r) {
       }).join('')}</div>` : ''}
 
     <div class="label">Where to watch</div>
-    <div class="card">${mainProv ? `<a class="primary watch-btn" href="${esc(watchUrl(mainProv.provider_name, t.title, wp.link))}" target="_blank" rel="noopener"><img src="${esc(T.img(mainProv.logo_path, 'w92'))}" alt="">Watch on ${esc(mainProv.provider_name)}</a>
-      <p class="author" style="margin:6px 0 10px">Tap any logo to open the show in that service.</p>` : ''}${groups || `<p class="author" style="margin:0">No streaming info for region ${esc(region)} yet.</p>`}
+    <div class="card">${mainProv ? `<a class="primary watch-btn" href="${esc(watchUrl(mainProv.provider_name, t.title, wp?.link))}" target="_blank" rel="noopener">${mainProv.logo_path ? `<img src="${esc(T.img(mainProv.logo_path, 'w92'))}" alt="">` : ''}Watch on ${esc(mainProv.provider_name)}</a>
+      <p class="author" style="margin:6px 0 10px">${groups ? `Tap any logo to open the ${type === 'tv' ? 'show' : 'movie'} in that service.` : ''}</p>` : ''}${groups || `<p class="author" style="margin:0">No streaming info for region ${esc(region)} yet.</p>`}
       <div class="srcnote">Streaming info from <a href="https://www.justwatch.com" target="_blank" rel="noopener">JustWatch</a> via TMDB · ${esc(region)}</div></div>
 
     ${cast.length ? `<div class="label">Cast</div><div class="cast">${cast.map((c) => `<div>${c.profile_path ? `<img loading="lazy" src="${esc(T.img(c.profile_path, 'w185'))}" alt="">` : '<span class="ph"></span>'}<b>${esc(c.name)}</b><br><span>${esc(c.character || '')}</span></div>`).join('')}</div>` : ''}
     ${it ? '<button class="danger-btn" style="margin-top:18px" data-a="remove">Remove from library</button>' : ''}
     <div class="srcnote"><a href="https://www.themoviedb.org/${type}/${id}" target="_blank" rel="noopener">View on TMDB ↗</a></div>`;
-  return { top, body, after: () => $('#new-list')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') actions['list-create'](); if (e.key === 'Escape') { newListOpen = false; redraw(); } }) };
+  return { top, body, after: () => {
+    $('#watch-on')?.addEventListener('change', (e) => {
+      const isNew = !store.getItem(type, id);
+      store.upsertItem(base, { watchOn: e.target.value });
+      toast(!e.target.value ? 'Service cleared' : `Set to ${e.target.value}${isNew ? ' and added to Watchlist' : ''}`);
+      redraw();
+    });
+    $('#new-list')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') actions['list-create'](); if (e.key === 'Escape') { newListOpen = false; redraw(); } });
+  } };
+}
+
+// Choices for "Where you watch it": services that stream the title now, then the ones you have, then the rest.
+// `lists` is [allServices(), selectedServices()], or null when they can't be loaded.
+function watchOnOptions(picked, streams, lists) {
+  const pickedKey = picked && serviceKey(picked);
+  const used = new Set();
+  const group = (label, names) => {
+    const opts = names.filter((n) => { const k = serviceKey(n); return !used.has(k) && used.add(k); });
+    return opts.length ? `<optgroup label="${label}">${opts.map((n) => `<option value="${esc(n)}" ${serviceKey(n) === pickedKey ? 'selected' : ''}>${esc(n)}</option>`).join('')}</optgroup>` : '';
+  };
+  const mine = lists ? lists[1].map((p) => p.name) : [];
+  const rest = (lists ? lists[0].ordered.map((p) => p.name) : T.KNOWN_SERVICES.map((k) => k.names[0])).sort((a, b) => a.localeCompare(b));
+  const groups = group('Streaming it now', streams.map((p) => T.baseServiceName(p.provider_name))) + group('Your services', mine) + group('Other services', rest);
+  // Keep a choice made on another phone even if this one doesn't list that service.
+  const extra = picked && !used.has(pickedKey) ? `<option value="${esc(picked)}" selected>${esc(picked)}</option>` : '';
+  return `<option value="">Not set</option>${extra}${groups}`;
 }
 
 let newListOpen = false;
@@ -1743,7 +1782,12 @@ function saveWhere(type, id, wp, { persist = true } = {}) {
   w.items[`${type}:${id}`] = { t: Date.now(), s: [...names.keys()] };
   if (persist) saveWhereStore();
 }
-const whereOf = (it) => whereStore().items[`${it.type}:${it.id}`]?.s || [];
+// Where TMDB says a title streams, plus the service you picked for it.
+const whereOf = (it) => {
+  const s = whereStore().items[`${it.type}:${it.id}`]?.s || [];
+  return it.watchOn ? [...new Set([serviceKey(it.watchOn), ...s])] : s;
+};
+const svcLogo = (name) => { const k = serviceKey(name); return whereServices()[k]?.logo || T.cachedProviders().find((p) => serviceKey(p.name) === k)?.logo || ''; };
 const whereServices = () => whereStore().services;
 let whereBusy = null;
 // Look up where every library title streams (a few at a time), refreshing ones older than a week.
